@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">ScreenLens AI</string>
+    <string name="notification_channel_name">Trợ lý AI Nổi</string>
+    <string name="notification_channel_desc">Thông báo thường trực cho dịch vụ chụp màn hình và OCR nổi</string>
+    <string name="notification_title_running">ScreenLens AI đang hoạt động</string>
+    <string name="notification_title_paused">ScreenLens AI đang tạm dừng</string>
+    <string name="notification_text_idle">Chạm bong bóng nổi để quét OCR-First</string>
+    <string name="notification_text_auto">Auto-scan đang bật (%1$ds/lần)</string>
+    <string name="action_pause">Tạm dừng</string>
+    <string name="action_resume">Tiếp tục</string>
+    <string name="action_rescan">Quét lại</string>
+    <string name="action_stop">Tắt hoàn toàn</string>
+</resources>
