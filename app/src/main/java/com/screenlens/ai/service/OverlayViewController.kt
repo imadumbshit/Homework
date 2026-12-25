@@ -448,12 +448,12 @@ class OverlayViewController(
             collapseToBubble()
         }
 
-        val chipLp = LinearLayout.LayoutParams(0, dp(32), 1f).apply {
+        fun chipLp() = LinearLayout.LayoutParams(0, dp(32), 1f).apply {
             marginEnd = dp(5)
         }
-        actionsRow.addView(copyBtn, chipLp)
-        actionsRow.addView(sendVisionBtn, chipLp)
-        actionsRow.addView(rescanBtn, chipLp)
+        actionsRow.addView(copyBtn, chipLp())
+        actionsRow.addView(sendVisionBtn, chipLp())
+        actionsRow.addView(rescanBtn, chipLp())
         actionsRow.addView(collapseBtn, LinearLayout.LayoutParams(0, dp(32), 1f))
 
         card.addView(header)

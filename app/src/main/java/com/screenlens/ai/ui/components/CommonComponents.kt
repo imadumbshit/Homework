@@ -355,7 +355,7 @@ fun ModelEditorDialog(
             }
         },
         confirmButton = {
-            val canSave = modelId.isNotBlank() && baseUrl.startsWith("https://")
+            val canSave = modelId.isNotBlank() && baseUrl.trim().startsWith("https://")
             Button(
                 enabled = canSave,
                 onClick = {

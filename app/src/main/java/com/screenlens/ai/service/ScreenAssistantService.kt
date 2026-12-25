@@ -175,7 +175,10 @@ class ScreenAssistantService : Service() {
             ACTION_TOGGLE_PAUSE -> togglePause()
 
             ACTION_RESCAN -> {
-                if (isPaused) isPaused = false
+                if (isPaused) {
+                    isPaused = false
+                    ServiceStateHolder.update { it.copy(isPaused = false) }
+                }
                 overlayController.setPausedVisual(false)
                 refreshNotification()
                 triggerScan(forceVision = false, fromAutoScan = false, bypassCache = true)
@@ -471,12 +474,11 @@ class ScreenAssistantService : Service() {
 
     private fun updateLastBitmap(newBitmap: Bitmap) {
         val old = lastCapturedBitmap
-        lastCapturedBitmap = newBitmap.copy(Bitmap.Config.ARGB_8888, false)
-        if (old != null && old !== lastCapturedBitmap && !old.isRecycled) {
-            old.recycle()
-        }
-        if (!newBitmap.isRecycled) {
-            newBitmap.recycle()
+        if (old !== newBitmap) {
+            lastCapturedBitmap = newBitmap
+            if (old != null && !old.isRecycled) {
+                old.recycle()
+            }
         }
     }
 
