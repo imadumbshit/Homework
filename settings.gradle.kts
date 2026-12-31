@@ -21,4 +21,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ScreenLensAI"
+include(":shared")
 include(":app")
+include(":desktop")

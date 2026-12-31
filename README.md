@@ -1,75 +1,101 @@
-# ScreenLens AI — Trợ lý AI nổi OCR-First (Android / Kotlin + Jetpack Compose)
+# ScreenLens AI — Trợ lý AI nổi OCR-First (Android & PC Desktop)
 
-Ứng dụng Android hoàn chỉnh triển khai trợ lý AI dạng **pop-up nổi (`TYPE_APPLICATION_OVERLAY`)** ưu tiên **ML Kit OCR v2 chạy cục bộ trên thiết bị (0 token)** và chuỗi **model miễn phí / siêu rẻ** (`Gemini 3.5 Flash-Lite`, `Gemini 3.8 Flash`, `Gemini 4 Hydrogen`, `OpenRouter Free`, `Groq Qwen3`).
+Ứng dụng đa nền tảng **Android + PC (Windows / macOS / Linux)** triển khai trợ lý AI dạng **pop-up/bong bóng nổi**, ưu tiên **OCR cục bộ trên thiết bị (0 token)** và chuỗi **model miễn phí / siêu rẻ** (`Gemini 3.5 Flash-Lite`, `Gemini 3.8 Flash`, `Gemini 4 Hydrogen`, `OpenRouter Free`, `Groq Qwen3`).
 
 ---
 
-## 1. Kiến trúc thư mục (MVVM + Clean Architecture)
+## 1. Kiến trúc đa module (Gradle Multi-Module)
 
 ```text
-app/src/main/java/com/screenlens/ai/
-├── ScreenLensApp.kt                 # Application + AppContainer (manual DI gọn nhẹ)
-├── domain/                          # Kotlin thuần (không phụ thuộc Android SDK)
-│   ├── model/
-│   │   ├── Models.kt                # AppSettings, ModelConfig, DefaultModelPresets
-│   │   └── ScanModels.kt            # OcrResult, RoutingDecision, AiRequest/Response, Quota, History
-│   ├── ocr/
-│   │   ├── OcrTextProcessing.kt     # OcrTextCleaner, SHA-256 hash & Dice/Token similarity (>90%)
-│   │   └── ThumbnailDiffDetector.kt # So sánh thumbnail xám 32x32 trước khi chạy OCR
-│   ├── routing/
-│   │   └── RoutingPolicy.kt         # Smart Routing: Cache Hit vs OCR+Text vs Vision Fallback
-│   ├── ai/
-│   │   ├── PromptBuilder.kt         # Prompt tối giản token, đáp án in đậm dòng đầu
-│   │   └── AiFallbackExecutor.kt    # Fallback Chain (429 / Timeout / 5xx / Multi-Key + Cooldown)
-│   └── repository/
-│       └── SettingsRepository.kt
-├── data/
-│   ├── local/
-│   │   └── DataStoreSettingsRepository.kt  # Jetpack DataStore Preferences
-│   ├── remote/
-│   │   ├── ApiDtos.kt               # DTO cho Gemini v1beta & OpenAI-compatible
-│   │   ├── ApiServices.kt           # Retrofit dynamic @Url
-│   │   └── MultiProviderAiClient.kt # OkHttp + Retrofit adapter & ánh xạ lỗi HTTP
-│   ├── ocr/
-│   │   └── MlKitOcrEngine.kt        # Google ML Kit Text Recognition v2 (Latin/VI + CJK/Devanagari)
-│   └── image/
-│       └── ImageProcessor.kt        # ImageReader -> Bitmap, thumbnail 32x32, JPEG 65-75% / 960-1080px
-├── service/
-│   ├── ServiceStateHolder.kt        # StateFlow đồng bộ trạng thái giữa Service & UI
-│   ├── ScreenCaptureManager.kt      # MediaProjection + VirtualDisplay + ImageReader (Android 14+)
-│   ├── OverlayViewController.kt     # WindowManager bubble kéo thả + card kết quả gọn nhẹ
-│   └── ScreenAssistantService.kt    # ForegroundService điều phối toàn bộ luồng OCR-First
-└── ui/
-    ├── MainActivity.kt              # Edge-to-edge, permission launchers, MediaProjection handoff
-    ├── theme/Theme.kt               # Material 3 Light/Dark theme
-    ├── viewmodel/MainViewModel.kt   # StateFlow cho Dashboard, Models, History
-    ├── components/CommonComponents.kt
-    └── screens/
-        ├── DashboardScreen.kt       # Bật/tắt dịch vụ, quyền, quota hôm nay, quick switches
-        ├── ModelsScreen.kt          # Quản lý Model Registry, Fallback order, ngưỡng OCR/JPEG
-        └── HistoryScreen.kt         # Lịch sử quét + nút sao chép nhanh
+ScreenLensAI/
+├── shared/          # Kotlin JVM thuần — dùng chung giữa Android & PC
+│   └── src/main/java/com/screenlens/ai/
+│       ├── domain/  # ModelConfig, AppSettings, OcrTextCleaner, Similarity,
+│       │            # ThumbnailDiffDetector, RoutingPolicy, PromptBuilder, AiFallbackExecutor
+│       └── data/remote/  # Retrofit + OkHttp + MultiProviderAiClient (Gemini & OpenAI-Compatible)
+│
+├── app/             # Ứng dụng Android (Kotlin + Jetpack Compose + ML Kit OCR v2 + MediaProjection)
+│
+└── desktop/         # Ứng dụng PC (Compose for Desktop — Windows / macOS / Linux)
+    └── src/main/kotlin/com/screenlens/desktop/
+        ├── Main.kt                  # NavigationRail, System Tray, phím tắt, kết nối overlay
+        ├── data/
+        │   ├── DesktopSettingsRepository.kt  # Lưu cấu hình/API key/quota/lịch sử JSON cục bộ
+        │   ├── DesktopImageProcessor.kt      # Thumbnail 32x32, resize & nén JPEG (fix ARGB->RGB)
+        │   └── DesktopOcrEngine.kt           # Tesseract OCR cục bộ (parse TSV + fallback Vision)
+        ├── service/
+        │   ├── DesktopScreenCapture.kt       # Chụp đa màn hình, vùng chọn, clipboard, file ảnh
+        │   ├── GlobalHotkeyManager.kt        # JNativeHook (Ctrl+Shift+S / X / B, tự hạ cấp an toàn)
+        │   └── DesktopAssistantController.kt # Luồng OCR-First dùng chung :shared
+        └── ui/
+            ├── theme/DesktopTheme.kt         # Material 3 Light/Dark đồng bộ với Android
+            ├── components/DesktopComponents.kt
+            ├── overlay/
+            │   ├── FloatingBubbleWindow.kt   # Bong bóng nổi Always-On-Top kéo thả
+            │   └── RegionPickerWindow.kt     # Đóng băng màn hình để kéo chuột khoanh vùng
+            └── screens/
+                ├── DashboardScreen.kt        # Bố cục 2 cột rộng cho PC, quota, trạng thái OCR/hotkey
+                ├── ModelsScreen.kt           # Quản lý Model Registry, Fallback order, Tesseract path
+                └── HistoryScreen.kt          # Lịch sử tìm kiếm & lọc theo luồng
 ```
-
-> **Ghi chú kỹ thuật:** Pop-up nổi trong `ScreenAssistantService` sử dụng View thuần + `WindowManager` (`TYPE_APPLICATION_OVERLAY`) thay vì `ComposeView` để giảm tiêu thụ RAM, tránh rò rỉ lifecycle khi chạy nền lâu và tối ưu tốc độ ẩn/hiện khi chụp màn hình. Màn hình chính và cài đặt hoàn toàn bằng **Jetpack Compose + Material 3**.
 
 ---
 
-## 2. Luồng xử lý OCR-First & Tiết kiệm Quota
+## 2. Chạy & đóng gói trên PC (Windows / macOS / Linux)
 
-1. **Tạm ẩn overlay** → đợi 110ms để compositor cập nhật → chụp `Bitmap` qua `MediaProjection` → **hiện lại ngay**.
+### Yêu cầu môi trường
+- **JDK 17+** (khuyên dùng Temurin / OpenJDK 17 hoặc 21)
+- **Gradle 8.8+** (hoặc mở trực tiếp thư mục bằng **IntelliJ IDEA / Android Studio**)
+- *(Tùy chọn, khuyến nghị để quét OCR 0 token)* **Tesseract OCR**:
+  - **Windows:** Cài bản UB-Mannheim Tesseract-OCR (`winget install UB-Mannheim.TesseractOCR`), tích chọn gói ngôn ngữ **Vietnamese (`vie`)**.
+  - **macOS:** `brew install tesseract tesseract-lang`
+  - **Linux (Ubuntu/Debian):** `sudo apt install tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng`
+  - *(Nếu chưa cài Tesseract, ứng dụng vẫn chạy bình thường và tự dùng **Vision Fallback**.)*
+
+### Lệnh chạy nhanh trên PC
+```bash
+# Chạy ứng dụng Desktop trực tiếp
+gradle :desktop:run
+
+# Chạy toàn bộ Unit Test cho cả shared & desktop
+gradle :shared:test :desktop:test
+
+# Đóng gói bộ cài đặt gốc cho OS hiện tại (EXE/MSI trên Windows, DMG trên macOS, DEB/AppImage trên Linux)
+gradle :desktop:packageDistributionForCurrentOS
+```
+*(Nếu dùng Gradle Wrapper, thay `gradle` bằng `./gradlew` hoặc `gradlew.bat`.)*
+
+### Phím tắt trên PC
+| Phím tắt | Chức năng |
+|---|---|
+| `Ctrl + Shift + S` | Quét toàn bộ màn hình đang chọn (OCR-First) |
+| `Ctrl + Shift + X` | Đóng băng màn hình & kéo chuột khoanh vùng câu hỏi |
+| `Ctrl + Shift + B` | Ẩn / Hiện bong bóng nổi Always-On-Top |
+| `Ctrl + Shift + V` | Quét ảnh đang có trong Clipboard (khi cửa sổ chính đang mở) |
+
+### Nơi lưu cấu hình & API Key cục bộ trên PC
+- **Windows:** `%APPDATA%\ScreenLensAI\config.json`
+- **macOS:** `~/Library/Application Support/ScreenLensAI/config.json`
+- **Linux:** `~/.config/screenlens-ai/config.json`
+
+---
+
+## 3. Luồng xử lý OCR-First & Tiết kiệm Quota
+
+1. **Tạm ẩn overlay** → đợi compositor cập nhật (`110–120ms`) → chụp ảnh → **hiện lại ngay**.
 2. **Auto-scan an toàn (nếu bật):** Tính sai khác trung bình trên ảnh xám **32×32** *trước khi* chạy OCR; nếu màn hình không đổi (`diff < 4%`) thì bỏ qua ngay.
-3. **Bước 1 — ML Kit OCR v2 cục bộ (0 token):**
-   - Dùng model Latin bundled (nhận diện tốt dấu tiếng Việt offline ngay cả khi không có Play Services).
-   - Hỗ trợ tùy chọn ngôn ngữ `Chinese`, `Japanese`, `Korean`, `Devanagari` (unbundled qua Play Services, tự fallback về Latin nếu chưa tải được).
-   - Băm **SHA-256** văn bản chuẩn hóa + tính độ tương đồng Dice-Sørensen/Token. Nếu trùng lần trước **≥ 90%**, **không gọi API** và tăng bộ đếm **Đã chặn trùng**.
+3. **Bước 1 — OCR cục bộ (0 token):**
+   - **Android:** ML Kit Text Recognition v2 (Latin/VI offline + CJK/Devanagari tùy chọn).
+   - **PC:** Tesseract OCR CLI (đọc TSV để tính confidence & density, hỗ trợ `vie+eng`, `chi_sim`, `jpn`, `kor`, `hin`).
+   - Băm **SHA-256** văn bản chuẩn hóa + tính độ tương đồng Dice-Sørensen/Token. Nếu trùng lần trước **≥ 90%**, **không gọi API** và tăng bộ đếm **Chặn trùng**.
 4. **Bước 2 — Smart Routing:**
    - **Luồng A (`OCR + Text`):** Khi chữ rõ ràng (`>= 25` ký tự mặc định, độ tự tin và tỷ lệ ký tự chữ/số đạt ngưỡng) → chỉ gửi text thuần đã làm sạch rác lên model text ưu tiên #1.
    - **Luồng B (`Vision Fallback`):** Chỉ resize cạnh dài `960–1080px` và nén JPEG `65–75%` gửi lên model Vision khi OCR yếu/thiếu chữ (đồ thị, hình vẽ, công thức toán dạng ảnh) hoặc khi người dùng bấm nút **Gửi ảnh**.
-5. **Fallback Chain:** Khi model #1 gặp `429 Rate Limit`, `Timeout`, `5xx` hoặc lỗi key (`401/403`), hệ thống tự động đưa model bị `429` vào cooldown (mặc định 60s hoặc theo header `Retry-After`) và nhảy sang model dự phòng / API Key thứ 2 ngay lập tức.
+5. **Fallback Chain:** Khi model #1 gặp `429 Rate Limit`, `Timeout`, `5xx` hoặc lỗi key (`401/403`), hệ thống tự đưa model bị `429` vào cooldown (mặc định 60s hoặc theo header `Retry-After`) và nhảy sang model dự phòng tiếp theo.
 
 ---
 
-## 3. Preset Model miễn phí / siêu rẻ được cấu hình sẵn
+## 4. Preset Model miễn phí / siêu rẻ được cấu hình sẵn
 
 | Thứ tự mặc định | Model | Provider | Model ID | Ghi chú |
 |---|---|---|---|---|
@@ -79,32 +105,20 @@ app/src/main/java/com/screenlens/ai/
 | #4 | OpenRouter Gemma 4 31B (Free) | `OPENAI_COMPATIBLE` | `google/gemma-4-31b-it:free` | Free Vision + Text dự phòng |
 | #5 | Groq Qwen3 32B (LPU) | `OPENAI_COMPATIBLE` | `qwen/qwen3-32b` | Free tier text siêu tốc |
 
-Bạn có thể thêm nhanh **OpenRouter Free Auto** (`openrouter/free`), **Groq Qwen3.8 27B Vision** (`qwen/qwen3.8-27b`) hoặc thêm API Key thứ 2 cho Gemini ngay trong tab **Models**.
-
 ---
 
-## 4. Hướng dẫn build & chạy trên Android Studio
+## 5. Hướng dẫn build & chạy trên Android Studio
 
 ### Yêu cầu môi trường
 - **Android Studio** Ladybug / Meerkat / Narwhal / Otter trở lên
 - **JDK 17+**
 - **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`)
 
-### Các bước chạy
-1. Mở thư mục `ScreenLensAI` bằng **Android Studio** → chờ **Gradle Sync** hoàn tất.
-2. Cắm thiết bị Android thật (khuyên dùng Android 10–15) hoặc bật Emulator API 34/35.
-3. Nhấn **Run (`Shift + F10`)** để cài đặt ứng dụng.
-4. Trên ứng dụng:
-   - Vào tab **Models**, bấm biểu tượng sửa (bút) trên `Gemini 3.5 Flash-Lite` (và các model dự phòng bạn muốn dùng) để nhập **API Key** (lấy miễn phí tại Google AI Studio / OpenRouter / Groq). Key chỉ lưu cục bộ bằng DataStore (`allowBackup="false"`).
-   - Quay lại tab **Tổng quan** → cấp **Hiển thị trên ứng dụng khác (`SYSTEM_ALERT_WINDOW`)**, **Thông báo (`POST_NOTIFICATIONS`)** → bấm **Bật bong bóng nổi (MediaProjection)** và xác nhận chia sẻ màn hình.
-5. Chuyển sang bất kỳ ứng dụng học tập/trắc nghiệm nào và chạm bong bóng nổi để quét!
-
-### Lệnh Gradle CLI
+### Lệnh Gradle CLI (Android)
 ```bash
-# Chạy toàn bộ Unit Test
-gradle testDebugUnitTest
+# Chạy Unit Test (phần logic dùng chung trong :shared)
+gradle :shared:test
 
 # Build APK Debug
-gradle assembleDebug
+gradle :app:assembleDebug
 ```
-*(Nếu dùng Gradle Wrapper đã có trong Android Studio, thay `gradle` bằng `./gradlew` hoặc `gradlew.bat`.)*
