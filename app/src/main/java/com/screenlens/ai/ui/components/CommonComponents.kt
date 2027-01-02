@@ -128,6 +128,81 @@ fun PermissionStatusRow(
 }
 
 @Composable
+fun SectionCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    androidx.compose.material3.Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = containerColor),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+        ),
+        elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun AccessibilityGuideDialog(
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Bật Trợ năng điền đáp án",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Tính năng điền đáp án (ABCD & Đúng/Sai) và Full Automation cần dịch vụ Trợ năng của ScreenLens AI:",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "1. Bấm 'Mở Cài đặt Trợ năng' bên dưới.\n" +
+                        "2. Chọn 'Ứng dụng đã cài đặt' → 'ScreenLens AI · Điền đáp án'.\n" +
+                        "3. Bật công tắc và xác nhận Cho phép.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "Mẹo Android 13+: Nếu nút bị mờ (Cài đặt bị hạn chế), hãy mở Thông tin ứng dụng của ScreenLens AI → bấm dấu 3 chấm góc trên phải → 'Cho phép cài đặt bị hạn chế'.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Để sau") }
+        },
+        confirmButton = {
+            Button(onClick = {
+                onDismiss()
+                onOpenSettings()
+            }) {
+                Text("Mở Cài đặt Trợ năng")
+            }
+        }
+    )
+}
+
+@Composable
 fun StatTile(
     label: String,
     value: String,

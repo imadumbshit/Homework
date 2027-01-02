@@ -87,8 +87,8 @@ class ScreenCaptureManager(
     suspend fun captureBitmap(): Bitmap? = withContext(Dispatchers.Default) {
         val reader = imageReader ?: return@withContext null
 
-        // Thử đọc frame mới nhất (đợi tối đa ~300ms nếu VirtualDisplay chưa kịp đẩy khung hình)
-        repeat(6) {
+        // Thử đọc frame mới nhất với nhịp 16ms (~60Hz, tối đa ~240ms) để giảm độ trễ chụp
+        repeat(15) {
             val image = runCatching { reader.acquireLatestImage() }.getOrNull()
             if (image != null) {
                 return@withContext try {
@@ -97,7 +97,7 @@ class ScreenCaptureManager(
                     image.close()
                 }
             }
-            delay(50)
+            delay(16)
         }
         null
     }

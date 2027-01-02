@@ -14,6 +14,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.screenlens.ai.domain.model.AnswerMode
 import com.screenlens.ai.domain.model.AppSettings
+import com.screenlens.ai.domain.model.AutoFillMode
 import com.screenlens.ai.domain.model.DailyUsageStats
 import com.screenlens.ai.domain.model.DefaultModelPresets
 import com.screenlens.ai.domain.model.ExecutionPath
@@ -37,6 +38,7 @@ class DataStoreSettingsRepository(
 ) : SettingsRepository {
 
     private object Keys {
+        val SETTINGS_SCHEMA_VERSION = intPreferencesKey("settings_schema_version")
         val PREFER_OCR_FIRST = booleanPreferencesKey("prefer_ocr_first")
         val AUTO_VISION_ON_WEAK_OCR = booleanPreferencesKey("auto_vision_on_weak_ocr")
         val FORCE_VISION_ALWAYS = booleanPreferencesKey("force_vision_always")
@@ -51,6 +53,12 @@ class DataStoreSettingsRepository(
         val JPEG_QUALITY = intPreferencesKey("jpeg_quality")
         val VISION_MAX_DIM = intPreferencesKey("vision_max_dim")
         val THEME_PREF = stringPreferencesKey("theme_pref")
+        val AUTO_FILL_MODE = stringPreferencesKey("auto_fill_mode")
+        val FULL_AUTOMATION_ENABLED = booleanPreferencesKey("full_automation_enabled")
+        val FULL_AUTOMATION_AUTO_NEXT = booleanPreferencesKey("full_automation_auto_next")
+        val FULL_AUTOMATION_DELAY_MS = intPreferencesKey("full_automation_delay_ms")
+        val AUTO_FILL_MIN_CONFIDENCE = floatPreferencesKey("auto_fill_min_confidence")
+        val FAST_MODE_ENABLED = booleanPreferencesKey("fast_mode_enabled")
         val MODELS_JSON = stringPreferencesKey("models_json")
 
         val USAGE_DATE = stringPreferencesKey("usage_date")
@@ -235,7 +243,15 @@ class DataStoreSettingsRepository(
             ?.let { runCatching { ThemePreference.valueOf(it) }.getOrNull() }
             ?: ThemePreference.SYSTEM
 
+        val autoFillMode = prefs[Keys.AUTO_FILL_MODE]
+            ?.let { runCatching { AutoFillMode.valueOf(it) }.getOrNull() }
+            ?: AutoFillMode.MANUAL_CONFIRM
+
+        val savedSchema = prefs[Keys.SETTINGS_SCHEMA_VERSION] ?: 1
+        val migratedSchema = savedSchema.coerceAtLeast(AppSettings.CURRENT_SETTINGS_SCHEMA_VERSION)
+
         return AppSettings(
+            settingsSchemaVersion = migratedSchema,
             preferOcrFirst = prefs[Keys.PREFER_OCR_FIRST] ?: true,
             autoVisionOnWeakOcr = prefs[Keys.AUTO_VISION_ON_WEAK_OCR] ?: true,
             forceVisionAlways = prefs[Keys.FORCE_VISION_ALWAYS] ?: false,
@@ -252,6 +268,12 @@ class DataStoreSettingsRepository(
             jpegQuality = (prefs[Keys.JPEG_QUALITY] ?: 72).coerceIn(65, 75),
             visionMaxDimensionPx = (prefs[Keys.VISION_MAX_DIM] ?: 1024).coerceIn(960, 1080),
             themePreference = themePref,
+            autoFillMode = autoFillMode,
+            fullAutomationEnabled = prefs[Keys.FULL_AUTOMATION_ENABLED] ?: false,
+            fullAutomationAutoNext = prefs[Keys.FULL_AUTOMATION_AUTO_NEXT] ?: false,
+            fullAutomationDelayMs = (prefs[Keys.FULL_AUTOMATION_DELAY_MS] ?: 550).coerceIn(250, 2000),
+            autoFillMinConfidence = (prefs[Keys.AUTO_FILL_MIN_CONFIDENCE] ?: 0.75f).coerceIn(0.60f, 0.95f),
+            fastModeEnabled = prefs[Keys.FAST_MODE_ENABLED] ?: true,
             models = models
         )
     }
@@ -260,6 +282,7 @@ class DataStoreSettingsRepository(
         prefs: androidx.datastore.preferences.core.MutablePreferences,
         settings: AppSettings
     ) {
+        prefs[Keys.SETTINGS_SCHEMA_VERSION] = AppSettings.CURRENT_SETTINGS_SCHEMA_VERSION
         prefs[Keys.PREFER_OCR_FIRST] = settings.preferOcrFirst
         prefs[Keys.AUTO_VISION_ON_WEAK_OCR] = settings.autoVisionOnWeakOcr
         prefs[Keys.FORCE_VISION_ALWAYS] = settings.forceVisionAlways
@@ -274,6 +297,12 @@ class DataStoreSettingsRepository(
         prefs[Keys.JPEG_QUALITY] = settings.jpegQuality
         prefs[Keys.VISION_MAX_DIM] = settings.visionMaxDimensionPx
         prefs[Keys.THEME_PREF] = settings.themePreference.name
+        prefs[Keys.AUTO_FILL_MODE] = settings.autoFillMode.name
+        prefs[Keys.FULL_AUTOMATION_ENABLED] = settings.fullAutomationEnabled
+        prefs[Keys.FULL_AUTOMATION_AUTO_NEXT] = settings.fullAutomationAutoNext
+        prefs[Keys.FULL_AUTOMATION_DELAY_MS] = settings.fullAutomationDelayMs
+        prefs[Keys.AUTO_FILL_MIN_CONFIDENCE] = settings.autoFillMinConfidence
+        prefs[Keys.FAST_MODE_ENABLED] = settings.fastModeEnabled
         prefs[Keys.MODELS_JSON] = gson.toJson(settings.models)
     }
 

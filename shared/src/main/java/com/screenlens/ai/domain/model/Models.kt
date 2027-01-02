@@ -42,6 +42,21 @@ enum class ExecutionPath(val badgeLabel: String) {
     CACHE("Cache OCR")
 }
 
+enum class AutoFillMode(val label: String, val description: String) {
+    DISABLED(
+        label = "Tắt",
+        description = "Chỉ hiển thị đáp án, không chạm màn hình"
+    ),
+    MANUAL_CONFIRM(
+        label = "Xác nhận tay",
+        description = "Hiển thị nút 'Điền đáp án' trên thẻ nổi"
+    ),
+    AUTO_SELECT(
+        label = "Tự chọn",
+        description = "Tự chạm đáp án ABCD / Đúng-Sai sau khi quét"
+    )
+}
+
 data class ModelConfig(
     val id: String,
     val label: String,
@@ -58,6 +73,7 @@ data class ModelConfig(
 )
 
 data class AppSettings(
+    val settingsSchemaVersion: Int = CURRENT_SETTINGS_SCHEMA_VERSION,
     val preferOcrFirst: Boolean = true,
     val autoVisionOnWeakOcr: Boolean = true,
     val forceVisionAlways: Boolean = false,
@@ -72,8 +88,18 @@ data class AppSettings(
     val jpegQuality: Int = 72,
     val visionMaxDimensionPx: Int = 1024,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val autoFillMode: AutoFillMode = AutoFillMode.MANUAL_CONFIRM,
+    val fullAutomationEnabled: Boolean = false,
+    val fullAutomationAutoNext: Boolean = false,
+    val fullAutomationDelayMs: Int = 550,
+    val autoFillMinConfidence: Float = 0.75f,
+    val fastModeEnabled: Boolean = true,
     val models: List<ModelConfig> = DefaultModelPresets.initialRegistry()
-)
+) {
+    companion object {
+        const val CURRENT_SETTINGS_SCHEMA_VERSION = 2
+    }
+}
 
 object DefaultModelPresets {
     fun initialRegistry(): List<ModelConfig> = listOf(

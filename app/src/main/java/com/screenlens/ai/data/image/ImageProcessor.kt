@@ -45,16 +45,25 @@ object ImageProcessor {
 
     suspend fun computeGrayscaleThumbnail(bitmap: Bitmap): IntArray =
         withContext(Dispatchers.Default) {
-            val scaled = Bitmap.createScaledBitmap(bitmap, THUMBNAIL_SIZE, THUMBNAIL_SIZE, true)
-            val pixels = IntArray(THUMBNAIL_SIZE * THUMBNAIL_SIZE)
-            scaled.getPixels(pixels, 0, THUMBNAIL_SIZE, 0, 0, THUMBNAIL_SIZE, THUMBNAIL_SIZE)
-            if (scaled !== bitmap) {
-                scaled.recycle()
+            val width = bitmap.width
+            val height = bitmap.height
+            if (width <= 0 || height <= 0) return@withContext IntArray(THUMBNAIL_SIZE * THUMBNAIL_SIZE)
+
+            // Lấy mẫu trực tiếp lưới 32x32 không cần cấp phát Bitmap tạm -> nhanh và ít GC cho Auto-Scan
+            val result = IntArray(THUMBNAIL_SIZE * THUMBNAIL_SIZE)
+            val rowBuffer = IntArray(width)
+            for (ty in 0 until THUMBNAIL_SIZE) {
+                val sy = ((ty.toLong() * height) / THUMBNAIL_SIZE).toInt().coerceIn(0, height - 1)
+                bitmap.getPixels(rowBuffer, 0, width, 0, sy, width, 1)
+                val rowOffset = ty * THUMBNAIL_SIZE
+                for (tx in 0 until THUMBNAIL_SIZE) {
+                    val sx = ((tx.toLong() * width) / THUMBNAIL_SIZE).toInt().coerceIn(0, width - 1)
+                    val p = rowBuffer[sx]
+                    result[rowOffset + tx] =
+                        (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
+                }
             }
-            IntArray(pixels.size) { i ->
-                val p = pixels[i]
-                (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
-            }
+            result
         }
 
     suspend fun compressToBase64Jpeg(

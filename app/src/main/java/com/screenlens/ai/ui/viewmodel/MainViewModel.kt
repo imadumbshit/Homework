@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.screenlens.ai.ScreenLensApp
 import com.screenlens.ai.domain.model.AnswerMode
 import com.screenlens.ai.domain.model.AppSettings
+import com.screenlens.ai.domain.model.AutoFillMode
 import com.screenlens.ai.domain.model.DailyUsageStats
 import com.screenlens.ai.domain.model.ModelConfig
 import com.screenlens.ai.domain.model.OcrLanguage
@@ -120,6 +121,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemePreference(theme: ThemePreference) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(themePreference = theme) }
+        }
+    }
+
+    fun setAutoFillMode(mode: AutoFillMode) {
+        viewModelScope.launch {
+            repository.updateSettings { current ->
+                current.copy(
+                    autoFillMode = mode,
+                    fullAutomationEnabled = if (mode == AutoFillMode.DISABLED) false else current.fullAutomationEnabled
+                )
+            }
+        }
+    }
+
+    fun setFullAutomationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { current ->
+                current.copy(
+                    fullAutomationEnabled = enabled,
+                    autoScanEnabled = if (enabled) true else current.autoScanEnabled,
+                    autoFillMode = if (enabled && current.autoFillMode == AutoFillMode.DISABLED) {
+                        AutoFillMode.AUTO_SELECT
+                    } else {
+                        current.autoFillMode
+                    }
+                )
+            }
+        }
+    }
+
+    fun setFullAutomationAutoNext(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(fullAutomationAutoNext = enabled) }
+        }
+    }
+
+    fun setFullAutomationDelayMs(delayMs: Int) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(fullAutomationDelayMs = delayMs.coerceIn(250, 2000)) }
+        }
+    }
+
+    fun setAutoFillMinConfidence(confidence: Float) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(autoFillMinConfidence = confidence.coerceIn(0.60f, 0.95f)) }
+        }
+    }
+
+    fun setFastModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(fastModeEnabled = enabled) }
         }
     }
 

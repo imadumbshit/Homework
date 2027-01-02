@@ -6,6 +6,9 @@
     <string name="notification_title_paused">ScreenLens AI đang tạm dừng</string>
     <string name="notification_text_idle">Chạm bong bóng nổi để quét OCR-First</string>
     <string name="notification_text_auto">Auto-scan đang bật (%1$ds/lần)</string>
+    <string name="notification_text_full_auto">Full Automation đang chạy (%1$ds/lần · ABCD &amp; Đúng/Sai)</string>
+    <string name="accessibility_service_label">ScreenLens AI · Điền đáp án</string>
+    <string name="accessibility_service_description">Hỗ trợ tự chọn đáp án trắc nghiệm (A/B/C/D) và Đúng/Sai theo yêu cầu người dùng. Không thu thập dữ liệu cá nhân.</string>
     <string name="action_pause">Tạm dừng</string>
     <string name="action_resume">Tiếp tục</string>
     <string name="action_rescan">Quét lại</string>

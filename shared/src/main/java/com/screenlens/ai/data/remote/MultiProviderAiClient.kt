@@ -22,12 +22,14 @@ import com.screenlens.ai.domain.model.ModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class MultiProviderAiClient(
@@ -35,34 +37,53 @@ class MultiProviderAiClient(
     private val gson: Gson = Gson()
 ) : AiClient {
 
-    override suspend fun generate(model: ModelConfig, request: AiRequest): AiResponse =
-        withContext(Dispatchers.IO) {
-            val timeoutSec = model.timeoutSeconds.coerceIn(5, 90).toLong()
+    private data class ServiceBundle(
+        val gemini: GeminiApiService,
+        val openAi: OpenAiCompatibleApiService
+    )
+
+    private val converterFactory = GsonConverterFactory.create(gson)
+    private val serviceCache = ConcurrentHashMap<Long, ServiceBundle>()
+
+    private fun servicesForTimeout(timeoutSec: Long): ServiceBundle {
+        return serviceCache.computeIfAbsent(timeoutSec) { sec ->
             val scopedClient = baseOkHttpClient.newBuilder()
-                .connectTimeout(timeoutSec.coerceAtMost(15L), TimeUnit.SECONDS)
-                .readTimeout(timeoutSec, TimeUnit.SECONDS)
-                .writeTimeout(timeoutSec, TimeUnit.SECONDS)
-                .callTimeout(timeoutSec + 5L, TimeUnit.SECONDS)
+                .connectTimeout(sec.coerceAtMost(12L), TimeUnit.SECONDS)
+                .readTimeout(sec, TimeUnit.SECONDS)
+                .writeTimeout(sec, TimeUnit.SECONDS)
+                .callTimeout(sec + 5L, TimeUnit.SECONDS)
                 .build()
 
             val retrofit = Retrofit.Builder()
                 .baseUrl("https://placeholder.invalid/")
                 .client(scopedClient)
-                .addConverterFactory(GsonConverterFactory.create(gson))
+                .addConverterFactory(converterFactory)
                 .build()
+
+            ServiceBundle(
+                gemini = retrofit.create(GeminiApiService::class.java),
+                openAi = retrofit.create(OpenAiCompatibleApiService::class.java)
+            )
+        }
+    }
+
+    override suspend fun generate(model: ModelConfig, request: AiRequest): AiResponse =
+        withContext(Dispatchers.IO) {
+            val timeoutSec = model.timeoutSeconds.coerceIn(5, 90).toLong()
+            val services = servicesForTimeout(timeoutSec)
 
             val startedAt = System.currentTimeMillis()
             try {
                 when (model.providerType) {
                     AiProviderType.GEMINI -> callGemini(
-                        service = retrofit.create(GeminiApiService::class.java),
+                        service = services.gemini,
                         model = model,
                         request = request,
                         startedAt = startedAt
                     )
 
                     AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(
-                        service = retrofit.create(OpenAiCompatibleApiService::class.java),
+                        service = services.openAi,
                         model = model,
                         request = request,
                         startedAt = startedAt
@@ -274,6 +295,7 @@ class MultiProviderAiClient(
 
     companion object {
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .build()
     }

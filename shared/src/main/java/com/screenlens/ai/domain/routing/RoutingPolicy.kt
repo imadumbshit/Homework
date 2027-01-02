@@ -4,6 +4,7 @@ import com.screenlens.ai.domain.model.AppSettings
 import com.screenlens.ai.domain.model.CachedOcrEntry
 import com.screenlens.ai.domain.model.OcrResult
 import com.screenlens.ai.domain.model.RoutingDecision
+import com.screenlens.ai.domain.ocr.LruOcrAnswerCache
 import com.screenlens.ai.domain.ocr.OcrTextCleaner
 import com.screenlens.ai.domain.ocr.TextSimilarity
 
@@ -15,6 +16,36 @@ import com.screenlens.ai.domain.ocr.TextSimilarity
  * 4. Luồng B (Vision Fallback): chữ quá ít / độ tự tin thấp -> tự chuyển Vision nếu bật.
  */
 class RoutingPolicy {
+    fun decideWithCache(
+        ocrResult: OcrResult,
+        settings: AppSettings,
+        cache: LruOcrAnswerCache,
+        forceVisionByUser: Boolean = false,
+        bypassCache: Boolean = false
+    ): RoutingDecision {
+        val normalizedCurrent = if (ocrResult.cleanedText.isNotEmpty()) {
+            TextSimilarity.normalizeForComparison(ocrResult.cleanedText)
+        } else {
+            ""
+        }
+        val matched = if (!bypassCache && !forceVisionByUser && settings.preferOcrFirst && !settings.forceVisionAlways) {
+            cache.findMatch(
+                normalizedText = normalizedCurrent,
+                hash = ocrResult.normalizedHash,
+                threshold = settings.duplicateSimilarityThreshold
+            )?.first
+        } else {
+            null
+        }
+        return decide(
+            ocrResult = ocrResult,
+            settings = settings,
+            lastCache = matched,
+            forceVisionByUser = forceVisionByUser,
+            bypassCache = bypassCache
+        )
+    }
+
     fun decide(
         ocrResult: OcrResult,
         settings: AppSettings,

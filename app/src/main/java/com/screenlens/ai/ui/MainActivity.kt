@@ -16,7 +16,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -33,12 +36,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.screenlens.ai.domain.AppCapabilities
 import com.screenlens.ai.service.ScreenAssistantService
+import com.screenlens.ai.service.autofill.AnswerFillAccessibilityService
+import com.screenlens.ai.ui.components.BadgePill
 import com.screenlens.ai.ui.screens.DashboardScreen
 import com.screenlens.ai.ui.screens.HistoryScreen
 import com.screenlens.ai.ui.screens.ModelsScreen
@@ -47,7 +55,7 @@ import com.screenlens.ai.ui.viewmodel.MainViewModel
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
     DASHBOARD("Tổng quan", Icons.Default.Dashboard),
-    MODELS("Models", Icons.Default.Tune),
+    MODELS("Cài đặt", Icons.Default.Tune),
     HISTORY("Lịch sử", Icons.Default.History)
 }
 
@@ -56,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     private var hasOverlayPermission by mutableStateOf(false)
     private var hasNotificationPermission by mutableStateOf(true)
+    private var hasAccessibilityPermission by mutableStateOf(false)
     private var selectedTab by mutableIntStateOf(0)
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -102,10 +111,20 @@ class MainActivity : ComponentActivity() {
                     topBar = {
                         TopAppBar(
                             title = {
-                                Text(
-                                    text = "ScreenLens AI",
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "ScreenLens AI",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    BadgePill(
+                                        text = "v${AppCapabilities.versionName}",
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                         )
                     },
@@ -128,8 +147,10 @@ class MainActivity : ComponentActivity() {
                                 uiState = uiState,
                                 hasOverlayPermission = hasOverlayPermission,
                                 hasNotificationPermission = hasNotificationPermission,
+                                hasAccessibilityPermission = hasAccessibilityPermission,
                                 onRequestOverlay = ::openOverlayPermissionSettings,
                                 onRequestNotification = ::requestNotificationPermission,
+                                onOpenAccessibilitySettings = ::openAccessibilitySettings,
                                 onStartService = ::requestStartAssistantService,
                                 onStopService = { sendServiceAction(ScreenAssistantService.ACTION_STOP) },
                                 onTogglePause = { sendServiceAction(ScreenAssistantService.ACTION_TOGGLE_PAUSE) },
@@ -140,17 +161,27 @@ class MainActivity : ComponentActivity() {
                                 onAnswerModeChanged = viewModel::setAnswerMode,
                                 onAutoScanChanged = viewModel::setAutoScanEnabled,
                                 onAutoScanIntervalChanged = viewModel::setAutoScanInterval,
+                                onFullAutomationChanged = viewModel::setFullAutomationEnabled,
+                                onFastModeChanged = viewModel::setFastModeEnabled,
                                 onResetUsage = viewModel::resetTodayUsage,
                                 onOpenModelsTab = { selectedTab = AppTab.MODELS.ordinal }
                             )
 
                             AppTab.MODELS -> ModelsScreen(
                                 uiState = uiState,
+                                hasAccessibilityPermission = hasAccessibilityPermission,
+                                onOpenAccessibilitySettings = ::openAccessibilitySettings,
                                 onSaveModel = viewModel::saveModel,
                                 onAddFromTemplate = viewModel::addModelFromTemplate,
                                 onDeleteModel = viewModel::deleteModel,
                                 onMoveModel = viewModel::moveModel,
                                 onToggleModelEnabled = viewModel::toggleModelEnabled,
+                                onAutoFillModeChanged = viewModel::setAutoFillMode,
+                                onFullAutomationChanged = viewModel::setFullAutomationEnabled,
+                                onFullAutomationAutoNextChanged = viewModel::setFullAutomationAutoNext,
+                                onFullAutomationDelayChanged = viewModel::setFullAutomationDelayMs,
+                                onAutoFillMinConfidenceChanged = viewModel::setAutoFillMinConfidence,
+                                onFastModeChanged = viewModel::setFastModeEnabled,
                                 onOcrLanguageChanged = viewModel::setOcrLanguage,
                                 onMinOcrCharsChanged = viewModel::setMinOcrChars,
                                 onDuplicateSimilarityChanged = viewModel::setDuplicateSimilarity,
@@ -177,6 +208,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshPermissionStates() {
         hasOverlayPermission = Settings.canDrawOverlays(this)
+        hasAccessibilityPermission = AnswerFillAccessibilityService.isEnabledInSettings(this)
         hasNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 this,
@@ -193,6 +225,18 @@ class MainActivity : ComponentActivity() {
             Uri.parse("package:$packageName")
         )
         startActivity(intent)
+    }
+
+    private fun openAccessibilitySettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure {
+            Toast.makeText(
+                this,
+                "Hãy mở Cài đặt → Trợ năng → ScreenLens AI · Điền đáp án",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun requestNotificationPermission() {

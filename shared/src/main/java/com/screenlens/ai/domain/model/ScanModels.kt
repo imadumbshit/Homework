@@ -1,5 +1,19 @@
 package com.screenlens.ai.domain.model
 
+data class OcrTextLine(
+    val text: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val confidence: Float = 0f
+) {
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val height: Int get() = (bottom - top).coerceAtLeast(0)
+}
+
 data class OcrResult(
     val rawText: String,
     val cleanedText: String,
@@ -8,7 +22,8 @@ data class OcrResult(
     val averageConfidence: Float,
     val textDensity: Float,
     val blockCount: Int,
-    val durationMs: Long
+    val durationMs: Long,
+    val lines: List<OcrTextLine> = emptyList()
 ) {
     val isEmpty: Boolean get() = cleanedText.isBlank()
 }
@@ -142,5 +157,6 @@ data class ScanHistoryItem(
     val ocrPreview: String,
     val modelLabel: String,
     val latencyMs: Long,
-    val fallbackTriggered: Boolean = false
+    val fallbackTriggered: Boolean = false,
+    val questionTypeLabel: String? = null
 )
