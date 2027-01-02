@@ -2,16 +2,21 @@ package com.screenlens.desktop.service
 
 import com.screenlens.ai.data.remote.MultiProviderAiClient
 import com.screenlens.ai.domain.ai.AiFallbackExecutor
+import com.screenlens.ai.domain.ai.AnswerParser
+import com.screenlens.ai.domain.ai.ParsedAnswer
 import com.screenlens.ai.domain.ai.PromptBuilder
 import com.screenlens.ai.domain.model.AppSettings
+import com.screenlens.ai.domain.model.AutoFillMode
 import com.screenlens.ai.domain.model.CachedOcrEntry
 import com.screenlens.ai.domain.model.DailyUsageStats
 import com.screenlens.ai.domain.model.ExecutionPath
 import com.screenlens.ai.domain.model.FallbackResult
 import com.screenlens.ai.domain.model.ModelConfig
 import com.screenlens.ai.domain.model.OcrResult
+import com.screenlens.ai.domain.model.OcrTextLine
 import com.screenlens.ai.domain.model.RoutingDecision
 import com.screenlens.ai.domain.model.ScanHistoryItem
+import com.screenlens.ai.domain.ocr.LruOcrAnswerCache
 import com.screenlens.ai.domain.ocr.TextSimilarity
 import com.screenlens.ai.domain.ocr.ThumbnailDiffDetector
 import com.screenlens.ai.domain.routing.RoutingPolicy
@@ -20,12 +25,16 @@ import com.screenlens.desktop.data.DesktopOcrEngine
 import com.screenlens.desktop.data.DesktopPreferences
 import com.screenlens.desktop.data.DesktopSettingsRepository
 import com.screenlens.desktop.data.OcrEngineStatus
+import com.screenlens.desktop.service.autofill.DesktopAnswerFillCoordinator
+import com.screenlens.desktop.service.autofill.DesktopFillResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,7 +46,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.awt.Rectangle
 import java.awt.image.BufferedImage
@@ -50,10 +58,17 @@ data class DesktopLiveState(
     val isPaused: Boolean = false,
     val isBubbleVisible: Boolean = false,
     val isRegionPickerOpen: Boolean = false,
+    val isFullAutomationActive: Boolean = false,
     val lastPath: ExecutionPath? = null,
     val lastModelLabel: String? = null,
     val lastAnswer: String? = null,
+    val lastParsedAnswer: ParsedAnswer? = null,
+    val lastFillMessage: String? = null,
+    val lastFillSuccess: Boolean = false,
+    val canFillLastAnswer: Boolean = false,
     val lastOcrPreview: String = "",
+    val lastOcrMs: Long = 0L,
+    val lastAiMs: Long = 0L,
     val lastLatencyMs: Long = 0L,
     val lastFallbackTriggered: Boolean = false,
     val lastError: String? = null,
@@ -72,23 +87,24 @@ data class DesktopLiveState(
 )
 
 /**
- * Bộ điều phối trung tâm cho ứng dụng ScreenLens AI trên PC.
- * Tái sử dụng hoàn toàn logic từ module :shared:
- * - ThumbnailDiffDetector (32x32 grayscale trước khi OCR)
- * - RoutingPolicy (Cache >=90% vs OCR+Text vs Vision Fallback)
- * - PromptBuilder (prompt tối giản token tiếng Việt)
- * - AiFallbackExecutor + MultiProviderAiClient (Fallback 429/Timeout/5xx + cooldown)
+ * Bộ điều phối trung tâm cho ứng dụng ScreenLens AI trên PC (v1.1.0):
+ * - Dùng chung toàn bộ lõi :shared (LRU Cache 20 câu, AnswerParser ABCD/Đúng-Sai, Fast Mode Prompt, HTTP/2 Pool)
+ * - Tự động điền đáp án ABCD & Đúng/Sai qua DesktopAnswerFillCoordinator (Tesseract TSV box + Robot click)
+ * - Chế độ Full Automation tự động toàn bộ có chống bấm lặp & tạm dừng 1 chạm
  */
 class DesktopAssistantController(
     val settingsRepository: DesktopSettingsRepository = DesktopSettingsRepository(),
     private val ocrEngine: DesktopOcrEngine = DesktopOcrEngine(),
     private val routingPolicy: RoutingPolicy = RoutingPolicy(),
     private val fallbackExecutor: AiFallbackExecutor = AiFallbackExecutor(MultiProviderAiClient()),
+    private val answerFillCoordinator: DesktopAnswerFillCoordinator = DesktopAnswerFillCoordinator(),
     private val configFilePath: String = DesktopSettingsRepository.defaultStorageFile().absolutePath
 ) : Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val scanMutex = Mutex()
+    private val fillMutex = Mutex()
+    private val answerCache = LruOcrAnswerCache(maxEntries = 20)
 
     private val _liveState = MutableStateFlow(
         DesktopLiveState(
@@ -115,12 +131,17 @@ class DesktopAssistantController(
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private var lastThumbnail: IntArray? = null
-    private var lastCacheEntry: CachedOcrEntry? = null
     private var lastCapturedImage: BufferedImage? = null
+    private var lastCaptureBounds: Rectangle? = null
+    private var lastOcrLines: List<OcrTextLine> = emptyList()
+    private var lastQuestionHash: String = ""
+    private var lastFilledQuestionHash: String = ""
+    private var lastParsedAnswer: ParsedAnswer? = null
+
     private var autoScanJob: Job? = null
     private var settingsWatchJob: Job? = null
 
-    /** Callback ẩn/hiện cửa sổ bong bóng khi chụp để tránh chụp dính chính nó */
+    /** Callback ẩn/hiện cửa sổ bong bóng khi chụp/click để tránh tự va chạm */
     var onTemporarilyHideBubble: ((Boolean) -> Unit)? = null
 
     /** Callback hiển thị toast/notice nhẹ trong UI */
@@ -133,6 +154,9 @@ class DesktopAssistantController(
 
         settingsWatchJob = scope.launch {
             settingsRepository.settingsFlow.collectLatest { settings ->
+                _liveState.update {
+                    it.copy(isFullAutomationActive = settings.fullAutomationEnabled && !it.isPaused)
+                }
                 restartAutoScanLoopIfNeeded(settings)
             }
         }
@@ -142,7 +166,7 @@ class DesktopAssistantController(
         scope.launch {
             val monitors = DesktopScreenCapture.listMonitors()
             val ocrStatus = withContext(Dispatchers.IO) {
-                ocrEngine.probe(settingsRepository.currentDesktopPrefs.tesseractPath)
+                ocrEngine.probe(settingsRepository.currentDesktopPrefs.tesseractPath, forceRefresh = true)
             }
             _liveState.update {
                 it.copy(
@@ -172,10 +196,16 @@ class DesktopAssistantController(
 
     fun togglePause() {
         val nextPaused = !_liveState.value.isPaused
+        val fullAuto = settingsState.value.fullAutomationEnabled
         _liveState.update {
             it.copy(
                 isPaused = nextPaused,
-                lastStatusMessage = if (nextPaused) "Đã tạm dừng Auto-scan" else "Đã tiếp tục hoạt động"
+                isFullAutomationActive = !nextPaused && fullAuto,
+                lastStatusMessage = when {
+                    nextPaused -> "Đã tạm dừng quét / tự động"
+                    fullAuto -> "Full Automation đang chạy (ABCD & Đúng/Sai)"
+                    else -> "Đã tiếp tục hoạt động"
+                }
             )
         }
         restartAutoScanLoopIfNeeded(settingsState.value)
@@ -220,6 +250,7 @@ class DesktopAssistantController(
             }
             processImage(
                 image = image,
+                captureBounds = null,
                 forceVision = forceVision,
                 fromAutoScan = false,
                 bypassCache = true
@@ -238,6 +269,7 @@ class DesktopAssistantController(
             }
             processImage(
                 image = image,
+                captureBounds = null,
                 forceVision = forceVision,
                 fromAutoScan = false,
                 bypassCache = true
@@ -254,6 +286,7 @@ class DesktopAssistantController(
         scope.launch {
             processImage(
                 image = last,
+                captureBounds = lastCaptureBounds,
                 forceVision = true,
                 fromAutoScan = false,
                 bypassCache = true
@@ -261,9 +294,20 @@ class DesktopAssistantController(
         }
     }
 
+    fun fillLastAnswer() {
+        val parsed = lastParsedAnswer ?: return
+        scope.launch {
+            performFillAnswer(
+                parsed = parsed,
+                questionHash = lastQuestionHash,
+                fromFullAutomation = false
+            )
+        }
+    }
+
     fun copyLastAnswer(): Boolean {
         val answer = _liveState.value.lastAnswer?.takeIf { it.isNotBlank() } ?: return false
-        val ok = DesktopScreenCapture.copyTextToClipboard(answer)
+        val ok = DesktopScreenCapture.copyTextToClipboard(answer.replace("**", "").trim())
         if (ok) {
             onUserNotice?.invoke("Đã sao chép đáp án vào clipboard")
         }
@@ -271,7 +315,7 @@ class DesktopAssistantController(
     }
 
     fun copyText(text: String) {
-        if (DesktopScreenCapture.copyTextToClipboard(text)) {
+        if (DesktopScreenCapture.copyTextToClipboard(text.replace("**", "").trim())) {
             onUserNotice?.invoke("Đã sao chép")
         }
     }
@@ -282,18 +326,44 @@ class DesktopAssistantController(
         scope.launch { settingsRepository.updateSettings(transform) }
     }
 
+    fun setFullAutomationEnabled(enabled: Boolean) {
+        updateSettings { current ->
+            current.copy(
+                fullAutomationEnabled = enabled,
+                autoScanEnabled = if (enabled) true else current.autoScanEnabled,
+                autoFillMode = if (enabled && current.autoFillMode == AutoFillMode.DISABLED) {
+                    AutoFillMode.AUTO_SELECT
+                } else {
+                    current.autoFillMode
+                }
+            )
+        }
+    }
+
+    fun setAutoFillMode(mode: AutoFillMode) {
+        updateSettings { current ->
+            current.copy(
+                autoFillMode = mode,
+                fullAutomationEnabled = if (mode == AutoFillMode.DISABLED) false else current.fullAutomationEnabled
+            )
+        }
+    }
+
     fun updateDesktopPrefs(transform: (DesktopPreferences) -> DesktopPreferences) {
         scope.launch {
             settingsRepository.updateDesktopPrefs(transform)
             val ocrStatus = withContext(Dispatchers.IO) {
-                ocrEngine.probe(settingsRepository.currentDesktopPrefs.tesseractPath)
+                ocrEngine.probe(settingsRepository.currentDesktopPrefs.tesseractPath, forceRefresh = true)
             }
             _liveState.update { it.copy(ocrEngineStatus = ocrStatus) }
         }
     }
 
     fun saveModel(model: ModelConfig) {
-        scope.launch { settingsRepository.saveModel(model) }
+        scope.launch {
+            settingsRepository.saveModel(model)
+            fallbackExecutor.clearCooldowns()
+        }
     }
 
     fun deleteModel(modelId: String) {
@@ -320,7 +390,8 @@ class DesktopAssistantController(
 
     private fun restartAutoScanLoopIfNeeded(settings: AppSettings) {
         autoScanJob?.cancel()
-        if (!settings.autoScanEnabled || _liveState.value.isPaused) return
+        val shouldLoop = settings.autoScanEnabled || settings.fullAutomationEnabled
+        if (!shouldLoop || _liveState.value.isPaused) return
 
         val intervalMs = settings.autoScanIntervalSeconds.coerceIn(2, 30) * 1000L
         autoScanJob = scope.launch {
@@ -346,18 +417,22 @@ class DesktopAssistantController(
     ) {
         if (!scanMutex.tryLock()) return
         try {
+            val settings = settingsRepository.currentSnapshot
             val prefs = settingsRepository.currentDesktopPrefs
             val shouldHide = prefs.hideBubbleDuringCapture && _liveState.value.isBubbleVisible
             if (shouldHide) {
                 onTemporarilyHideBubble?.invoke(true)
-                delay(120L)
+                delay(if (settings.fastModeEnabled) 65L else 120L)
             }
-            val captured = try {
+            val captureResult = try {
                 withContext(Dispatchers.IO) {
                     if (rect != null) {
-                        DesktopScreenCapture.captureRect(rect)
+                        ScreenCaptureResult(
+                            image = DesktopScreenCapture.captureRect(rect),
+                            bounds = rect
+                        )
                     } else {
-                        DesktopScreenCapture.captureMonitor(prefs.selectedScreenIndex)
+                        DesktopScreenCapture.captureMonitorWithBounds(prefs.selectedScreenIndex)
                     }
                 }
             } finally {
@@ -367,7 +442,8 @@ class DesktopAssistantController(
             }
 
             processImageLocked(
-                image = captured,
+                image = captureResult.image,
+                captureBounds = captureResult.bounds,
                 forceVision = forceVision,
                 fromAutoScan = fromAutoScan,
                 bypassCache = bypassCache
@@ -390,13 +466,14 @@ class DesktopAssistantController(
 
     suspend fun processImage(
         image: BufferedImage,
+        captureBounds: Rectangle? = null,
         forceVision: Boolean = false,
         fromAutoScan: Boolean = false,
         bypassCache: Boolean = true
     ) {
         if (!scanMutex.tryLock()) return
         try {
-            processImageLocked(image, forceVision, fromAutoScan, bypassCache)
+            processImageLocked(image, captureBounds, forceVision, fromAutoScan, bypassCache)
         } finally {
             scanMutex.unlock()
         }
@@ -404,6 +481,7 @@ class DesktopAssistantController(
 
     private suspend fun processImageLocked(
         image: BufferedImage,
+        captureBounds: Rectangle?,
         forceVision: Boolean,
         fromAutoScan: Boolean,
         bypassCache: Boolean
@@ -411,7 +489,7 @@ class DesktopAssistantController(
         val settings = settingsRepository.currentSnapshot
         val desktopPrefs = settingsRepository.currentDesktopPrefs
 
-        // Auto-scan an toàn: so sánh thumbnail 32x32 trước khi chạy OCR
+        // Auto-scan / Full Automation an toàn: so sánh thumbnail 32x32 trực tiếp trước khi OCR
         val thumb = DesktopImageProcessor.toGrayscaleThumbnail(image)
         if (fromAutoScan && !ThumbnailDiffDetector.hasSignificantChange(
                 previous = lastThumbnail,
@@ -423,62 +501,108 @@ class DesktopAssistantController(
         }
         lastThumbnail = thumb
         lastCapturedImage = image
+        lastCaptureBounds = captureBounds
 
         _liveState.update {
             it.copy(
                 isScanning = true,
                 lastError = null,
+                lastFillMessage = null,
                 canRetryWithVision = true,
-                lastStatusMessage = if (forceVision) "Đang nén ảnh gửi Vision..." else "Đang chạy OCR cục bộ..."
+                lastStatusMessage = when {
+                    forceVision -> "Đang nén ảnh gửi Vision..."
+                    settings.fullAutomationEnabled && fromAutoScan -> "Full Auto · Đang quét OCR cục bộ..."
+                    else -> "Đang chạy OCR cục bộ..."
+                }
             )
         }
 
         try {
-            val startedAt = System.currentTimeMillis()
-            val ocrResult = if (forceVision || settings.forceVisionAlways) {
-                OcrResult(
-                    rawText = "",
-                    cleanedText = "",
-                    normalizedHash = "",
-                    charCount = 0,
-                    averageConfidence = 0f,
-                    textDensity = 0f,
-                    blockCount = 0,
-                    durationMs = 0L
-                )
+            val willDefinitelyUseVision = forceVision ||
+                settings.forceVisionAlways ||
+                !settings.preferOcrFirst
+            val needOcrForFill = captureBounds != null &&
+                (settings.fullAutomationEnabled || settings.autoFillMode != AutoFillMode.DISABLED)
+
+            // Nếu ép Vision nhưng vẫn bật điền đáp án, chạy song song OCR (để lấy tọa độ) + nén JPEG
+            val (ocrResult, precompressedJpeg) = if (willDefinitelyUseVision) {
+                coroutineScope {
+                    val jpegDeferred = async(Dispatchers.Default) {
+                        DesktopImageProcessor.encodeJpegBase64(
+                            source = image,
+                            maxDimensionPx = settings.visionMaxDimensionPx,
+                            quality = settings.jpegQuality
+                        )
+                    }
+                    val ocrDeferred = if (needOcrForFill && _liveState.value.ocrEngineStatus.available) {
+                        async {
+                            ocrEngine.recognize(
+                                image = image,
+                                language = settings.ocrLanguage,
+                                customPath = desktopPrefs.tesseractPath
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    val ocr = ocrDeferred?.await() ?: OcrResult(
+                        rawText = "",
+                        cleanedText = "",
+                        normalizedHash = "",
+                        charCount = 0,
+                        averageConfidence = 0f,
+                        textDensity = 0f,
+                        blockCount = 0,
+                        durationMs = 0L
+                    )
+                    ocr to jpegDeferred.await()
+                }
             } else {
                 ocrEngine.recognize(
                     image = image,
                     language = settings.ocrLanguage,
                     customPath = desktopPrefs.tesseractPath
-                )
+                ) to null
             }
 
-            val decision = routingPolicy.decide(
+            lastOcrLines = ocrResult.lines
+            lastQuestionHash = ocrResult.normalizedHash
+
+            val decision = routingPolicy.decideWithCache(
                 ocrResult = ocrResult,
                 settings = settings,
-                lastCache = lastCacheEntry,
+                cache = answerCache,
                 forceVisionByUser = forceVision,
                 bypassCache = bypassCache
             )
+
+            val effectiveFast = settings.fastModeEnabled || settings.fullAutomationEnabled
 
             when (decision) {
                 is RoutingDecision.UseCache -> {
                     settingsRepository.recordBlockedDuplicate()
                     val pct = (decision.similarity * 100).toInt()
+                    val parsed = AnswerParser.parse(decision.cachedEntry.answerText)
+                    lastParsedAnswer = parsed
+
                     _liveState.update {
                         it.copy(
                             isScanning = false,
                             lastPath = ExecutionPath.CACHE,
                             lastModelLabel = decision.cachedEntry.modelLabel,
                             lastAnswer = decision.cachedEntry.answerText,
+                            lastParsedAnswer = parsed,
+                            canFillLastAnswer = captureBounds != null,
                             lastOcrPreview = ocrResult.cleanedText.take(220),
-                            lastLatencyMs = System.currentTimeMillis() - startedAt,
+                            lastOcrMs = ocrResult.durationMs,
+                            lastAiMs = 0L,
+                            lastLatencyMs = ocrResult.durationMs,
                             lastFallbackTriggered = false,
                             lastError = null,
-                            lastStatusMessage = "Đã chặn gọi API trùng ($pct%)"
+                            lastStatusMessage = "Trúng LRU Cache ($pct%) · 0 token"
                         )
                     }
+                    maybeAutoFill(parsed, ocrResult.normalizedHash, fromAutoScan)
                 }
 
                 is RoutingDecision.SkipInsufficientOcr -> {
@@ -491,7 +615,8 @@ class DesktopAssistantController(
                         it.copy(
                             isScanning = false,
                             lastOcrPreview = ocrResult.cleanedText.take(220),
-                            lastError = hint,
+                            lastOcrMs = ocrResult.durationMs,
+                            lastError = if (fromAutoScan) null else hint,
                             lastStatusMessage = hint
                         )
                     }
@@ -499,17 +624,21 @@ class DesktopAssistantController(
 
                 is RoutingDecision.UseOcrText -> {
                     _liveState.update {
-                        it.copy(lastStatusMessage = "OCR rõ ràng → đang gọi model text...")
+                        it.copy(lastStatusMessage = "OCR xong (${ocrResult.durationMs}ms) → đang hỏi AI...")
                     }
                     val request = PromptBuilder.buildTextRequest(
                         cleanedOcrText = decision.cleanedText,
-                        answerMode = settings.answerMode
+                        answerMode = settings.answerMode,
+                        fastMode = effectiveFast
                     )
                     handleFallbackResult(
                         path = ExecutionPath.OCR_TEXT,
                         result = fallbackExecutor.execute(settings.models, request),
+                        ocrDurationMs = ocrResult.durationMs,
                         ocrText = decision.cleanedText,
-                        reasonNote = decision.reason
+                        normalizedHash = ocrResult.normalizedHash,
+                        reasonNote = decision.reason,
+                        fromAutoScan = fromAutoScan
                     )
                 }
 
@@ -517,7 +646,7 @@ class DesktopAssistantController(
                     _liveState.update {
                         it.copy(lastStatusMessage = "Vision Fallback (${decision.reason})...")
                     }
-                    val jpegBase64 = withContext(Dispatchers.Default) {
+                    val jpegBase64 = precompressedJpeg ?: withContext(Dispatchers.Default) {
                         DesktopImageProcessor.encodeJpegBase64(
                             source = image,
                             maxDimensionPx = settings.visionMaxDimensionPx,
@@ -527,13 +656,17 @@ class DesktopAssistantController(
                     val request = PromptBuilder.buildVisionRequest(
                         imageBase64Jpeg = jpegBase64,
                         supplementalOcrText = decision.supplementalOcrText,
-                        answerMode = settings.answerMode
+                        answerMode = settings.answerMode,
+                        fastMode = effectiveFast
                     )
                     handleFallbackResult(
                         path = ExecutionPath.VISION,
                         result = fallbackExecutor.execute(settings.models, request),
+                        ocrDurationMs = ocrResult.durationMs,
                         ocrText = decision.supplementalOcrText,
-                        reasonNote = decision.reason
+                        normalizedHash = ocrResult.normalizedHash,
+                        reasonNote = decision.reason,
+                        fromAutoScan = fromAutoScan
                     )
                 }
             }
@@ -554,23 +687,33 @@ class DesktopAssistantController(
     private suspend fun handleFallbackResult(
         path: ExecutionPath,
         result: FallbackResult,
+        ocrDurationMs: Long,
         ocrText: String,
-        reasonNote: String
+        normalizedHash: String,
+        reasonNote: String,
+        fromAutoScan: Boolean
     ) {
         when (result) {
             is FallbackResult.Success -> {
                 val normalized = TextSimilarity.normalizeForComparison(ocrText)
-                val hash = if (normalized.isNotEmpty()) TextSimilarity.sha256(normalized) else ""
-                if (normalized.isNotEmpty()) {
-                    lastCacheEntry = CachedOcrEntry(
-                        normalizedText = normalized,
-                        hash = hash,
-                        answerText = result.response.text,
-                        modelLabel = result.usedModel.label,
-                        path = path,
-                        timestampMs = System.currentTimeMillis()
+                val hash = normalizedHash.ifBlank {
+                    if (normalized.isNotEmpty()) TextSimilarity.sha256(normalized) else ""
+                }
+                if (normalized.isNotEmpty() && hash.isNotEmpty()) {
+                    answerCache.put(
+                        CachedOcrEntry(
+                            normalizedText = normalized,
+                            hash = hash,
+                            answerText = result.response.text,
+                            modelLabel = result.usedModel.label,
+                            path = path,
+                            timestampMs = System.currentTimeMillis()
+                        )
                     )
                 }
+
+                val parsed = AnswerParser.parse(result.response.text)
+                lastParsedAnswer = parsed
 
                 settingsRepository.recordApiCall(
                     path = path,
@@ -585,13 +728,15 @@ class DesktopAssistantController(
                         ocrPreview = ocrText.take(220),
                         modelLabel = result.usedModel.label,
                         latencyMs = result.response.latencyMs,
-                        fallbackTriggered = result.fallbackTriggered
+                        fallbackTriggered = result.fallbackTriggered,
+                        questionTypeLabel = parsed.displayChipLabel
                     )
                 )
 
                 val statusMsg = buildString {
                     append("Hoàn tất · ${path.badgeLabel} · ${result.usedModel.label}")
-                    append(" · ${result.response.latencyMs}ms")
+                    if (ocrDurationMs > 0) append(" · OCR ${ocrDurationMs}ms")
+                    append(" · AI ${result.response.latencyMs}ms")
                     if (result.fallbackTriggered) append(" (Fallback)")
                 }
                 _liveState.update {
@@ -600,13 +745,19 @@ class DesktopAssistantController(
                         lastPath = path,
                         lastModelLabel = result.usedModel.label,
                         lastAnswer = result.response.text,
+                        lastParsedAnswer = parsed,
+                        canFillLastAnswer = lastCaptureBounds != null,
                         lastOcrPreview = ocrText.take(220),
+                        lastOcrMs = ocrDurationMs,
+                        lastAiMs = result.response.latencyMs,
                         lastLatencyMs = result.response.latencyMs,
                         lastFallbackTriggered = result.fallbackTriggered,
                         lastError = null,
                         lastStatusMessage = statusMsg
                     )
                 }
+
+                maybeAutoFill(parsed, hash, fromAutoScan)
             }
 
             is FallbackResult.Failure -> {
@@ -623,9 +774,156 @@ class DesktopAssistantController(
         }
     }
 
+    private suspend fun maybeAutoFill(
+        parsed: ParsedAnswer,
+        questionHash: String,
+        fromAutoScan: Boolean
+    ) {
+        if (_liveState.value.isPaused) return
+        val settings = settingsRepository.currentSnapshot
+        val fullAuto = settings.fullAutomationEnabled
+        val shouldAutoSelect = fullAuto || settings.autoFillMode == AutoFillMode.AUTO_SELECT
+        if (!shouldAutoSelect) return
+
+        // Chống bấm lặp lại cùng 1 câu hỏi liên tiếp
+        if (questionHash.isNotEmpty() && questionHash == lastFilledQuestionHash) {
+            return
+        }
+
+        if (!parsed.isAutoFillSupportedV1) {
+            val msg = "Câu tự luận · Tự động điền sẽ hỗ trợ ở bản sau (v1.2)"
+            _liveState.update { it.copy(lastFillMessage = msg, lastFillSuccess = false) }
+            return
+        }
+
+        if (parsed.confidence < settings.autoFillMinConfidence) {
+            val pct = (parsed.confidence * 100).toInt()
+            _liveState.update {
+                it.copy(
+                    lastFillMessage = "Độ tin cậy thấp ($pct%) · Bấm 'Điền đáp án' để xác nhận tay",
+                    lastFillSuccess = false
+                )
+            }
+            return
+        }
+
+        delay(settings.fullAutomationDelayMs.coerceIn(250, 2000).toLong())
+        if (_liveState.value.isPaused) return
+
+        performFillAnswer(
+            parsed = parsed,
+            questionHash = questionHash,
+            fromFullAutomation = fullAuto || fromAutoScan
+        )
+    }
+
+    private suspend fun performFillAnswer(
+        parsed: ParsedAnswer,
+        questionHash: String,
+        fromFullAutomation: Boolean
+    ) {
+        if (!fillMutex.tryLock()) return
+        try {
+            val bounds = lastCaptureBounds
+            val image = lastCapturedImage
+            if (parsed.isAutoFillSupportedV1 && (bounds == null || image == null)) {
+                val msg = "Chỉ hỗ trợ tự click khi chụp trực tiếp màn hình / vùng màn hình."
+                _liveState.update { it.copy(lastFillMessage = msg, lastFillSuccess = false) }
+                onUserNotice?.invoke(msg)
+                return
+            }
+
+            val settings = settingsRepository.currentSnapshot
+            val shouldHide = settingsRepository.currentDesktopPrefs.hideBubbleDuringCapture &&
+                _liveState.value.isBubbleVisible
+
+            val result = answerFillCoordinator.fillAnswer(
+                parsedAnswer = parsed,
+                ocrLines = lastOcrLines,
+                captureBounds = bounds ?: Rectangle(0, 0, 1, 1),
+                imageWidth = image?.width ?: 1,
+                imageHeight = image?.height ?: 1,
+                minMatchScore = settings.autoFillMinConfidence,
+                hideBubbleTemporarily = { hide ->
+                    if (shouldHide) onTemporarilyHideBubble?.invoke(hide)
+                }
+            )
+
+            when (result) {
+                is DesktopFillResult.SelectedOption -> {
+                    if (questionHash.isNotEmpty()) {
+                        lastFilledQuestionHash = questionHash
+                    }
+                    val msg = "✓ Đã chọn ${result.label} tại (${result.screenX}, ${result.screenY})"
+                    _liveState.update {
+                        it.copy(
+                            lastFillMessage = msg,
+                            lastFillSuccess = true,
+                            lastStatusMessage = msg
+                        )
+                    }
+
+                    if (fromFullAutomation &&
+                        settings.fullAutomationEnabled &&
+                        settings.fullAutomationAutoNext &&
+                        !_liveState.value.isPaused &&
+                        bounds != null &&
+                        image != null
+                    ) {
+                        delay(450)
+                        if (!_liveState.value.isPaused) {
+                            val movedNext = answerFillCoordinator.tryClickNextQuestion(
+                                ocrLines = lastOcrLines,
+                                captureBounds = bounds,
+                                imageWidth = image.width,
+                                imageHeight = image.height,
+                                hideBubbleTemporarily = { hide ->
+                                    if (shouldHide) onTemporarilyHideBubble?.invoke(hide)
+                                }
+                            )
+                            if (movedNext) {
+                                lastThumbnail = null
+                                _liveState.update {
+                                    it.copy(
+                                        lastFillMessage = "✓ Đã chọn ${result.label} · Đã bấm chuyển câu tiếp",
+                                        lastFillSuccess = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is DesktopFillResult.UnsupportedQuestionType -> {
+                    _liveState.update {
+                        it.copy(lastFillMessage = result.message, lastFillSuccess = false)
+                    }
+                    if (!fromFullAutomation) onUserNotice?.invoke(result.message)
+                }
+
+                is DesktopFillResult.TargetNotFound -> {
+                    _liveState.update {
+                        it.copy(lastFillMessage = result.reason, lastFillSuccess = false)
+                    }
+                    if (!fromFullAutomation) onUserNotice?.invoke(result.reason)
+                }
+
+                is DesktopFillResult.Failed -> {
+                    _liveState.update {
+                        it.copy(lastFillMessage = result.reason, lastFillSuccess = false)
+                    }
+                    if (!fromFullAutomation) onUserNotice?.invoke(result.reason)
+                }
+            }
+        } finally {
+            fillMutex.unlock()
+        }
+    }
+
     override fun close() {
         autoScanJob?.cancel()
         settingsWatchJob?.cancel()
+        answerCache.clear()
         scope.cancel()
     }
 }

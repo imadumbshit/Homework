@@ -67,7 +67,7 @@ import java.awt.Rectangle
 
 private enum class DesktopTab(val label: String) {
     DASHBOARD("Tổng quan"),
-    MODELS("Models"),
+    MODELS("Cài đặt"),
     HISTORY("Lịch sử")
 }
 
@@ -99,7 +99,7 @@ fun main() = application {
             val shouldHide = desktopPrefs.hideBubbleDuringCapture && liveState.isBubbleVisible
             if (shouldHide) {
                 tempHideBubble = true
-                kotlinx.coroutines.delay(140L)
+                kotlinx.coroutines.delay(if (settings.fastModeEnabled) 75L else 140L)
             }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -176,7 +176,7 @@ fun main() = application {
     Tray(
         icon = appIcon,
         state = trayState,
-        tooltip = "ScreenLens AI — Trợ lý AI nổi OCR-First",
+        tooltip = "ScreenLens AI v${DesktopCapabilities.VERSION_NAME} — Trợ lý AI nổi OCR-First",
         onAction = { mainWindowVisible = true },
         menu = {
             Item("Mở ScreenLens AI") { mainWindowVisible = true }
@@ -187,13 +187,19 @@ fun main() = application {
             Item("Chụp vùng (Ctrl+Shift+X)") {
                 openRegionPicker()
             }
+            Item("Điền đáp án gần nhất (ABCD / Đúng-Sai)") {
+                controller.fillLastAnswer()
+            }
             Item("Dán ảnh Clipboard") {
                 controller.scanClipboardImage()
             }
             Item(if (liveState.isBubbleVisible) "Ẩn bong bóng nổi" else "Hiện bong bóng nổi") {
                 controller.toggleBubbleVisible()
             }
-            Item(if (liveState.isPaused) "Tiếp tục Auto-scan" else "Tạm dừng Auto-scan") {
+            Item(if (settings.fullAutomationEnabled) "Tắt Full Automation" else "Bật Full Automation") {
+                controller.setFullAutomationEnabled(!settings.fullAutomationEnabled)
+            }
+            Item(if (liveState.isPaused) "Tiếp tục quét / tự động" else "Tạm dừng quét / tự động") {
                 controller.togglePause()
             }
             Separator()
@@ -205,7 +211,7 @@ fun main() = application {
 
     ScreenLensDesktopTheme(themePreference = settings.themePreference) {
         if (mainWindowVisible) {
-            val windowState = rememberWindowState(size = DpSize(1140.dp, 760.dp))
+            val windowState = rememberWindowState(size = DpSize(1160.dp, 780.dp))
             Window(
                 onCloseRequest = {
                     if (desktopPrefs.minimizeToTrayOnClose) {
@@ -215,7 +221,7 @@ fun main() = application {
                     }
                 },
                 state = windowState,
-                title = "ScreenLens AI — Trợ lý AI OCR-First (PC)",
+                title = "ScreenLens AI v${DesktopCapabilities.VERSION_NAME} — OCR-First & Auto-Fill (PC)",
                 icon = appIcon,
                 onKeyEvent = { event ->
                     if (event.type == KeyEventType.KeyDown) {
@@ -245,7 +251,7 @@ fun main() = application {
                     }
                 }
             ) {
-                window.minimumSize = java.awt.Dimension(860, 580)
+                window.minimumSize = java.awt.Dimension(880, 600)
 
                 Scaffold(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -292,9 +298,11 @@ fun main() = application {
                                     onScanClipboard = { controller.scanClipboardImage() },
                                     onPickImageFile = { pickImageFile() },
                                     onRetryVision = { controller.retryLastWithVision() },
+                                    onFillAnswer = { controller.fillLastAnswer() },
                                     onCopyAnswer = { controller.copyLastAnswer() },
                                     onToggleBubble = { controller.toggleBubbleVisible() },
                                     onTogglePause = { controller.togglePause() },
+                                    onSetFullAutomation = controller::setFullAutomationEnabled,
                                     onResetUsage = { controller.resetTodayUsage() },
                                     onRefreshEnv = { controller.refreshEnvironment() },
                                     onOpenModelsTab = { activeTab = DesktopTab.MODELS },
@@ -310,6 +318,8 @@ fun main() = application {
                                     onDeleteModel = controller::deleteModel,
                                     onMoveModel = controller::moveModel,
                                     onToggleModelEnabled = controller::toggleModelEnabled,
+                                    onSetFullAutomation = controller::setFullAutomationEnabled,
+                                    onSetAutoFillMode = controller::setAutoFillMode,
                                     onUpdateSettings = controller::updateSettings,
                                     onUpdateDesktopPrefs = controller::updateDesktopPrefs
                                 )
@@ -329,6 +339,7 @@ fun main() = application {
         if (liveState.isBubbleVisible && !tempHideBubble && regionCapture == null) {
             FloatingBubbleWindow(
                 liveState = liveState,
+                settings = settings,
                 initialX = desktopPrefs.bubbleX,
                 initialY = desktopPrefs.bubbleY,
                 onPositionChanged = { x, y ->
@@ -337,6 +348,8 @@ fun main() = application {
                 onScanScreen = { controller.scanActiveScreen(forceVision = false, bypassCache = true) },
                 onRegionScan = { openRegionPicker() },
                 onRetryVision = { controller.retryLastWithVision() },
+                onFillAnswer = { controller.fillLastAnswer() },
+                onTogglePause = { controller.togglePause() },
                 onCopyAnswer = { controller.copyLastAnswer() },
                 onHide = { controller.setBubbleVisible(false) }
             )
@@ -346,12 +359,13 @@ fun main() = application {
             RegionPickerWindow(
                 snapshot = capture.image,
                 monitorBounds = capture.bounds,
-                onRegionSelected = { cropped ->
+                onRegionSelected = { cropped, screenRect ->
                     regionCapture = null
                     controller.setRegionPickerOpen(false)
                     uiScope.launch {
                         controller.processImage(
                             image = cropped,
+                            captureBounds = screenRect,
                             forceVision = false,
                             fromAutoScan = false,
                             bypassCache = true

@@ -89,4 +89,46 @@ class DesktopSettingsRepositoryTest {
         assertEquals(0, day2.totalApiCalls)
         assertEquals(1, repo.historyFlow.first().size)
     }
+
+    @Test
+    fun migratesLegacyV1ConfigSafelyToV2Schema() = runTest {
+        val file = tempFolder.newFile("legacy_v1.json")
+        file.writeText(
+            """
+            {
+              "settings": {
+                "preferOcrFirst": true,
+                "answerMode": "ANSWER_ONLY",
+                "models": [
+                  {
+                    "id": "my-key-1",
+                    "label": "Gemini Saved",
+                    "providerType": "GEMINI",
+                    "baseUrl": "https://generativelanguage.googleapis.com/",
+                    "modelId": "gemini-3.5-flash-lite",
+                    "apiKey": "AIza-keep-me",
+                    "supportsVision": true,
+                    "enabled": true,
+                    "isFreeTier": true,
+                    "dailyQuotaLimit": 1000,
+                    "timeoutSeconds": 18,
+                    "costHint": "Free"
+                  }
+                ]
+              },
+              "usageDate": "2026-12-31"
+            }
+            """.trimIndent()
+        )
+
+        val repo = DesktopSettingsRepository(storageFile = file, dateProvider = { "2027-01-02" })
+        val migrated = repo.settingsFlow.first()
+
+        assertEquals(com.screenlens.ai.domain.model.AppSettings.CURRENT_SETTINGS_SCHEMA_VERSION, migrated.settingsSchemaVersion)
+        assertEquals(com.screenlens.ai.domain.model.AutoFillMode.MANUAL_CONFIRM, migrated.autoFillMode)
+        assertEquals(550, migrated.fullAutomationDelayMs)
+        assertEquals(0.75f, migrated.autoFillMinConfidence, 0.001f)
+        assertTrue(migrated.fastModeEnabled)
+        assertTrue(migrated.models.any { it.id == "my-key-1" && it.apiKey == "AIza-keep-me" })
+    }
 }

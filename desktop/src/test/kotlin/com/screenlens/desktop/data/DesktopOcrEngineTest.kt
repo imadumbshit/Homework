@@ -35,6 +35,12 @@ class DesktopOcrEngineTest {
         assertTrue(result.textDensity > 0f)
         assertTrue(result.normalizedHash.isNotBlank())
         assertEquals(42L, result.durationMs)
+        assertEquals(2, result.lines.size)
+        assertEquals("A. Hà Nội", result.lines[1].text)
+        assertEquals(10, result.lines[1].left)
+        assertEquals(60, result.lines[1].top)
+        assertEquals(180, result.lines[1].right)
+        assertEquals(80, result.lines[1].bottom)
     }
 
     @Test

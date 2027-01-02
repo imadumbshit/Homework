@@ -2,12 +2,14 @@ package com.screenlens.desktop.data
 
 import com.screenlens.ai.domain.model.OcrLanguage
 import com.screenlens.ai.domain.model.OcrResult
+import com.screenlens.ai.domain.model.OcrTextLine
 import com.screenlens.ai.domain.ocr.OcrTextCleaner
 import com.screenlens.ai.domain.ocr.TextSimilarity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
@@ -21,18 +23,24 @@ data class OcrEngineStatus(
 
 /**
  * OCR cục bộ trên PC (0 token) sử dụng Tesseract OCR CLI nếu được cài đặt trên máy:
- * - Hỗ trợ tự động dò trên Windows, macOS (Homebrew), Linux PATH
- * - Đọc output TSV để tính độ tự tin trung bình và mật độ chữ chính xác giống ML Kit
+ * - Hỗ trợ tự động dò trên Windows, macOS (Homebrew), Linux PATH + cache kết quả probe để tránh gọi lại mỗi lần quét
+ * - Đọc output TSV để tính độ tự tin, mật độ chữ và tọa độ bounding box từng dòng (phục vụ điền đáp án ABCD / Đúng-Sai)
  * - Nếu chưa cài Tesseract, trả về OcrResult rỗng an toàn để app tự fallback sang Vision
  */
 class DesktopOcrEngine {
 
-    fun probe(customPath: String = ""): OcrEngineStatus {
-        val executable = findTesseractExecutable(customPath)
+    private val cachedProbeByPath = ConcurrentHashMap<String, OcrEngineStatus>()
+
+    fun probe(customPath: String = "", forceRefresh: Boolean = true): OcrEngineStatus {
+        val key = customPath.trim()
+        if (!forceRefresh) {
+            cachedProbeByPath[key]?.let { return it }
+        }
+        val executable = findTesseractExecutable(key)
             ?: return OcrEngineStatus(
                 available = false,
                 statusNote = "Chưa tìm thấy Tesseract OCR cục bộ — app sẽ dùng Vision Fallback khi cần. Cài Tesseract để quét OCR 0 token."
-            )
+            ).also { cachedProbeByPath[key] = it }
 
         val version = runCommand(listOf(executable, "--version"), timeoutSeconds = 5)
             ?.lineSequence()
@@ -63,7 +71,7 @@ class DesktopOcrEngine {
             version = version,
             installedLanguages = installedLangs,
             statusNote = note
-        )
+        ).also { cachedProbeByPath[key] = it }
     }
 
     suspend fun recognize(
@@ -72,7 +80,8 @@ class DesktopOcrEngine {
         customPath: String = ""
     ): OcrResult = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
-        val status = probe(customPath)
+        // Tái sử dụng kết quả probe đã cache để tiết kiệm 300-600ms mỗi lượt quét
+        val status = probe(customPath, forceRefresh = false)
         val executable = status.executablePath
             ?: return@withContext emptyResult(System.currentTimeMillis() - startedAt)
 
@@ -120,6 +129,16 @@ class DesktopOcrEngine {
         }
     }
 
+    private data class LineAccumulator(
+        val words: MutableList<String> = mutableListOf(),
+        var minLeft: Int = Int.MAX_VALUE,
+        var minTop: Int = Int.MAX_VALUE,
+        var maxRight: Int = Int.MIN_VALUE,
+        var maxBottom: Int = Int.MIN_VALUE,
+        var confSum: Float = 0f,
+        var confCount: Int = 0
+    )
+
     companion object {
         private const val OCR_TIMEOUT_SECONDS = 25L
 
@@ -166,7 +185,7 @@ class DesktopOcrEngine {
             durationMs: Long
         ): OcrResult {
             val lines = tsv.lineSequence().drop(1) // skip header
-            val lineWords = linkedMapOf<Triple<Int, Int, Int>, MutableList<String>>()
+            val lineAccumulators = linkedMapOf<Triple<Int, Int, Int>, LineAccumulator>()
             val blockIds = mutableSetOf<Int>()
 
             var confidenceSum = 0f
@@ -187,24 +206,40 @@ class DesktopOcrEngine {
                 val blockNum = cols[2].toIntOrNull() ?: 0
                 val parNum = cols[3].toIntOrNull() ?: 0
                 val lineNum = cols[4].toIntOrNull() ?: 0
+                val left = cols[6].toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val top = cols[7].toIntOrNull()?.coerceAtLeast(0) ?: 0
                 val width = cols[8].toIntOrNull()?.coerceAtLeast(0) ?: 0
                 val height = cols[9].toIntOrNull()?.coerceAtLeast(0) ?: 0
                 val conf = cols[10].toFloatOrNull() ?: -1f
 
                 blockIds.add(blockNum)
                 val key = Triple(blockNum, parNum, lineNum)
-                lineWords.getOrPut(key) { mutableListOf() }.add(text)
+                val acc = lineAccumulators.getOrPut(key) { LineAccumulator() }
+                acc.words.add(text)
+                if (width > 0 && height > 0) {
+                    acc.minLeft = minOf(acc.minLeft, left)
+                    acc.minTop = minOf(acc.minTop, top)
+                    acc.maxRight = maxOf(acc.maxRight, left + width)
+                    acc.maxBottom = maxOf(acc.maxBottom, top + height)
+                }
                 totalTextArea += (width * height).toFloat()
 
                 if (conf >= 0f) {
-                    confidenceSum += (conf / 100f).coerceIn(0f, 1f)
+                    val normConf = (conf / 100f).coerceIn(0f, 1f)
+                    confidenceSum += normConf
                     confidenceCount++
+                    acc.confSum += normConf
+                    acc.confCount++
                 }
             }
 
             val rawBuilder = StringBuilder()
+            val ocrLines = ArrayList<OcrTextLine>(lineAccumulators.size)
             var lastBlock: Int? = null
-            for ((key, words) in lineWords) {
+            for ((key, acc) in lineAccumulators) {
+                val lineText = acc.words.joinToString(" ").trim()
+                if (lineText.isEmpty()) continue
+
                 if (rawBuilder.isNotEmpty()) {
                     if (lastBlock != null && lastBlock != key.first) {
                         rawBuilder.append("\n\n")
@@ -212,8 +247,21 @@ class DesktopOcrEngine {
                         rawBuilder.append('\n')
                     }
                 }
-                rawBuilder.append(words.joinToString(" "))
+                rawBuilder.append(lineText)
                 lastBlock = key.first
+
+                if (acc.minLeft < acc.maxRight && acc.minTop < acc.maxBottom) {
+                    ocrLines.add(
+                        OcrTextLine(
+                            text = lineText,
+                            left = acc.minLeft,
+                            top = acc.minTop,
+                            right = acc.maxRight,
+                            bottom = acc.maxBottom,
+                            confidence = if (acc.confCount > 0) acc.confSum / acc.confCount else 0f
+                        )
+                    )
+                }
             }
 
             val rawText = rawBuilder.toString().trim()
@@ -232,7 +280,8 @@ class DesktopOcrEngine {
                 averageConfidence = avgConf,
                 textDensity = density,
                 blockCount = blockIds.size,
-                durationMs = durationMs
+                durationMs = durationMs,
+                lines = ocrLines
             )
         }
 
@@ -244,7 +293,8 @@ class DesktopOcrEngine {
             averageConfidence = 0f,
             textDensity = 0f,
             blockCount = 0,
-            durationMs = durationMs
+            durationMs = durationMs,
+            lines = emptyList()
         )
 
         private fun findTesseractExecutable(customPath: String): String? {

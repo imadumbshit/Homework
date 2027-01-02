@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -32,7 +33,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenshotMonitor
-import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -58,9 +59,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.screenlens.ai.domain.ai.QuestionType
 import com.screenlens.ai.domain.model.AnswerMode
 import com.screenlens.ai.domain.model.AppSettings
+import com.screenlens.ai.domain.model.AutoFillMode
 import com.screenlens.ai.domain.model.DailyUsageStats
+import com.screenlens.desktop.DesktopCapabilities
 import com.screenlens.desktop.data.DesktopPreferences
 import com.screenlens.desktop.service.DesktopLiveState
 import com.screenlens.desktop.ui.components.BadgePill
@@ -80,9 +84,11 @@ fun DashboardScreen(
     onScanClipboard: () -> Unit,
     onPickImageFile: () -> Unit,
     onRetryVision: () -> Unit,
+    onFillAnswer: () -> Unit,
     onCopyAnswer: () -> Unit,
     onToggleBubble: () -> Unit,
     onTogglePause: () -> Unit,
+    onSetFullAutomation: (Boolean) -> Unit,
     onResetUsage: () -> Unit,
     onRefreshEnv: () -> Unit,
     onOpenModelsTab: () -> Unit,
@@ -90,6 +96,7 @@ fun DashboardScreen(
     onUpdateDesktopPrefs: ((DesktopPreferences) -> DesktopPreferences) -> Unit
 ) {
     val activeKeyCount = settings.models.count { it.enabled && it.apiKey.isNotBlank() }
+    val cardBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
     Column(
         modifier = Modifier
@@ -100,9 +107,16 @@ fun DashboardScreen(
     ) {
         // Header + primary desktop actions
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(18.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            colors = CardDefaults.cardColors(
+                containerColor = if (liveState.isFullAutomationActive) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                }
+            ),
+            shape = RoundedCornerShape(20.dp),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -124,29 +138,60 @@ fun DashboardScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                .background(
+                                    if (liveState.isFullAutomationActive) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             if (liveState.isScanning) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(22.dp),
                                     strokeWidth = 2.5.dp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (liveState.isFullAutomationActive) {
+                                        MaterialTheme.colorScheme.onSecondary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.AutoAwesome,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = if (liveState.isFullAutomationActive) {
+                                        MaterialTheme.colorScheme.onSecondary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
                                 )
                             }
                         }
                         Column {
-                            Text(
-                                text = "ScreenLens AI · PC Desktop",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "ScreenLens AI · PC Desktop",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                BadgePill(
+                                    text = "v${DesktopCapabilities.VERSION_NAME}",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                if (settings.fastModeEnabled) {
+                                    BadgePill(
+                                        text = "Fast Mode",
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
                             Text(
                                 text = liveState.lastStatusMessage,
                                 style = MaterialTheme.typography.bodySmall,
@@ -237,7 +282,7 @@ fun DashboardScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = onOpenModelsTab) {
-                                Text("Mở tab Models")
+                                Text("Mở tab Cài đặt")
                             }
                         }
                     }
@@ -251,19 +296,31 @@ fun DashboardScreen(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.Top
         ) {
-            // Left column: Last Answer + Quota
+            // Left column: Last Answer + Full Automation Quick Banner + Quota
             Column(
                 modifier = Modifier.weight(1.15f),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 ResultPreviewCard(
                     liveState = liveState,
+                    settings = settings,
+                    cardBorder = cardBorder,
+                    onFillAnswer = onFillAnswer,
                     onCopyAnswer = onCopyAnswer,
                     onRetryVision = onRetryVision
                 )
 
+                FullAutomationQuickCard(
+                    settings = settings,
+                    ocrAvailable = liveState.ocrEngineStatus.available,
+                    cardBorder = cardBorder,
+                    onSetFullAutomation = onSetFullAutomation,
+                    onOpenSettings = onOpenModelsTab
+                )
+
                 QuotaSummaryCard(
                     usage = usage,
+                    cardBorder = cardBorder,
                     onResetUsage = onResetUsage
                 )
             }
@@ -276,6 +333,7 @@ fun DashboardScreen(
                 EnvironmentCard(
                     liveState = liveState,
                     desktopPrefs = desktopPrefs,
+                    cardBorder = cardBorder,
                     onRefreshEnv = onRefreshEnv,
                     onSelectMonitor = { index ->
                         onUpdateDesktopPrefs { it.copy(selectedScreenIndex = index) }
@@ -284,6 +342,7 @@ fun DashboardScreen(
 
                 QuickSettingsCard(
                     settings = settings,
+                    cardBorder = cardBorder,
                     onUpdateSettings = onUpdateSettings
                 )
             }
@@ -291,20 +350,131 @@ fun DashboardScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FullAutomationQuickCard(
+    settings: AppSettings,
+    ocrAvailable: Boolean,
+    cardBorder: BorderStroke,
+    onSetFullAutomation: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (settings.fullAutomationEnabled) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        shape = RoundedCornerShape(18.dp),
+        border = cardBorder,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Full Automation (Tự động toàn bộ trên PC)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tự phát hiện câu mới → Giải AI → Click chọn đáp án ABCD / Đúng-Sai bằng tọa độ OCR.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = settings.fullAutomationEnabled,
+                    onCheckedChange = onSetFullAutomation
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                BadgePill(
+                    text = "ABCD ✓",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                BadgePill(
+                    text = "Đúng / Sai ✓",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                BadgePill(
+                    text = "Tự luận · Bản sau (v1.2)",
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (settings.fullAutomationEnabled && !ocrAvailable) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Cần cài Tesseract OCR để lấy tọa độ nút đáp án cho tính năng tự click.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onOpenSettings) { Text("Cấu hình") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultPreviewCard(
     liveState: DesktopLiveState,
+    settings: AppSettings,
+    cardBorder: BorderStroke,
+    onFillAnswer: () -> Unit,
     onCopyAnswer: () -> Unit,
     onRetryVision: () -> Unit
 ) {
+    val parsed = liveState.lastParsedAnswer
+    val showFillBtn = (settings.autoFillMode != AutoFillMode.DISABLED || settings.fullAutomationEnabled) &&
+        !liveState.lastAnswer.isNullOrBlank()
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(18.dp),
         border = if (liveState.lastAnswer != null) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
         } else {
-            null
-        }
+            cardBorder
+        },
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -322,7 +492,26 @@ private fun ResultPreviewCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showFillBtn) {
+                        Button(
+                            enabled = !liveState.isScanning && liveState.canFillLastAnswer,
+                            onClick = onFillAnswer
+                        ) {
+                            Icon(Icons.Default.TouchApp, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (parsed?.isAutoFillSupportedV1 == true) {
+                                    "Điền ${parsed.choiceLetter ?: parsed.choiceContent}"
+                                } else {
+                                    "Tự luận (v1.2)"
+                                }
+                            )
+                        }
+                    }
                     if (liveState.canRetryWithVision) {
                         OutlinedButton(
                             enabled = !liveState.isScanning,
@@ -330,7 +519,7 @@ private fun ResultPreviewCard(
                         ) {
                             Icon(Icons.Default.Image, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Gửi ảnh (Vision)")
+                            Text("Gửi ảnh")
                         }
                     }
                     if (!liveState.lastAnswer.isNullOrBlank()) {
@@ -345,11 +534,26 @@ private fun ResultPreviewCard(
 
             if (liveState.lastPath != null) {
                 val (bg, fg) = executionPathColors(liveState.lastPath)
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     BadgePill(liveState.lastPath.badgeLabel, bg, fg)
+                    if (parsed != null && parsed.questionType != QuestionType.UNKNOWN) {
+                        BadgePill(
+                            text = parsed.displayChipLabel,
+                            containerColor = if (parsed.isAutoFillSupportedV1) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = if (parsed.isAutoFillSupportedV1) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                     liveState.lastModelLabel?.let {
                         BadgePill(
                             text = it,
@@ -357,12 +561,21 @@ private fun ResultPreviewCard(
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (liveState.lastLatencyMs > 0L) {
-                        Text(
-                            text = "${liveState.lastLatencyMs}ms",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (liveState.lastOcrMs > 0L || liveState.lastAiMs > 0L) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Bolt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "OCR ${liveState.lastOcrMs}ms · AI ${liveState.lastAiMs}ms",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     if (liveState.lastFallbackTriggered) {
                         BadgePill(
@@ -388,10 +601,34 @@ private fun ResultPreviewCard(
                 }
             } else if (liveState.lastError.isNullOrBlank()) {
                 Text(
-                    text = "Nhấn \"Quét màn hình\", \"Chụp vùng\" hoặc bật bong bóng nổi để bắt đầu giải đáp câu hỏi trên PC.",
+                    text = "Nhấn \"Quét màn hình\", \"Chụp vùng\" hoặc bật bong bóng nổi để bắt đầu giải đáp & chọn đáp án trên PC.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (!liveState.lastFillMessage.isNullOrBlank()) {
+                Surface(
+                    color = if (liveState.lastFillSuccess) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = liveState.lastFillMessage,
+                        color = if (liveState.lastFillSuccess) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
 
             if (!liveState.lastError.isNullOrBlank()) {
@@ -425,11 +662,14 @@ private fun ResultPreviewCard(
 @Composable
 private fun QuotaSummaryCard(
     usage: DailyUsageStats,
+    cardBorder: BorderStroke,
     onResetUsage: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(18.dp),
+        border = cardBorder,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -509,12 +749,15 @@ private fun StatBox(label: String, value: String, modifier: Modifier = Modifier)
 private fun EnvironmentCard(
     liveState: DesktopLiveState,
     desktopPrefs: DesktopPreferences,
+    cardBorder: BorderStroke,
     onRefreshEnv: () -> Unit,
     onSelectMonitor: (Int) -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(18.dp),
+        border = cardBorder,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -537,7 +780,6 @@ private fun EnvironmentCard(
                 }
             }
 
-            // Tesseract OCR status
             StatusLine(
                 ok = liveState.ocrEngineStatus.available,
                 title = if (liveState.ocrEngineStatus.available) {
@@ -548,7 +790,6 @@ private fun EnvironmentCard(
                 detail = liveState.ocrEngineStatus.statusNote
             )
 
-            // Global hotkey status
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -626,11 +867,14 @@ private fun StatusLine(ok: Boolean, title: String, detail: String) {
 @Composable
 private fun QuickSettingsCard(
     settings: AppSettings,
+    cardBorder: BorderStroke,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(18.dp),
+        border = cardBorder,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -639,11 +883,16 @@ private fun QuickSettingsCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Điều khiển nhanh OCR-First",
+                text = "Điều khiển nhanh OCR-First & Tốc độ",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
 
+            SwitchRow(
+                label = "Fast Mode (chụp 65ms, HTTP/2 ấm, rút gọn token)",
+                checked = settings.fastModeEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(fastModeEnabled = v) } }
+            )
             SwitchRow(
                 label = "Ưu tiên OCR cục bộ trước (0 token)",
                 checked = settings.preferOcrFirst,
@@ -655,17 +904,17 @@ private fun QuickSettingsCard(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoVisionOnWeakOcr = v) } }
             )
             SwitchRow(
-                label = "Luôn gửi ảnh (bỏ qua OCR)",
+                label = "Luôn gửi ảnh (bỏ qua OCR text-only)",
                 checked = settings.forceVisionAlways,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(forceVisionAlways = v) } }
             )
             SwitchRow(
-                label = "Auto-scan định kỳ (kiểm tra diff 32×32)",
-                checked = settings.autoScanEnabled,
+                label = "Auto-scan định kỳ (diff 32×32 không cấp phát RAM)",
+                checked = settings.autoScanEnabled || settings.fullAutomationEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoScanEnabled = v) } }
             )
 
-            if (settings.autoScanEnabled) {
+            if (settings.autoScanEnabled || settings.fullAutomationEnabled) {
                 Column {
                     Text(
                         text = "Chu kỳ Auto-scan: ${settings.autoScanIntervalSeconds} giây",

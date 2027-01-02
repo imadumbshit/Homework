@@ -17,10 +17,22 @@ data class ScreenMonitorInfo(
     val bounds: Rectangle
 )
 
+data class ScreenCaptureResult(
+    val image: BufferedImage,
+    val bounds: Rectangle
+)
+
 /**
  * Tiện ích chụp màn hình đa màn hình, lấy ảnh từ clipboard, mở file ảnh và copy text trên PC.
+ * Tái sử dụng Robot instance để giảm độ trễ chụp màn hình.
  */
 object DesktopScreenCapture {
+
+    private val sharedRobot: Robot? by lazy {
+        if (GraphicsEnvironment.isHeadless()) null else runCatching { Robot() }.getOrNull()
+    }
+
+    fun getRobotOrNull(): Robot? = sharedRobot
 
     fun listMonitors(): List<ScreenMonitorInfo> {
         if (GraphicsEnvironment.isHeadless()) return emptyList()
@@ -37,13 +49,19 @@ object DesktopScreenCapture {
         }.getOrDefault(emptyList())
     }
 
-    fun captureMonitor(monitorIndex: Int): BufferedImage {
+    fun captureMonitor(monitorIndex: Int): BufferedImage =
+        captureMonitorWithBounds(monitorIndex).image
+
+    fun captureMonitorWithBounds(monitorIndex: Int): ScreenCaptureResult {
         val monitors = listMonitors()
         require(monitors.isNotEmpty()) {
             "Không tìm thấy màn hình đồ họa (chế độ headless)."
         }
         val target = monitors.getOrElse(monitorIndex) { monitors.first() }
-        return captureRect(target.bounds)
+        return ScreenCaptureResult(
+            image = captureRect(target.bounds),
+            bounds = target.bounds
+        )
     }
 
     fun captureRect(rect: Rectangle): BufferedImage {
@@ -56,7 +74,10 @@ object DesktopScreenCapture {
             rect.width.coerceAtLeast(1),
             rect.height.coerceAtLeast(1)
         )
-        return Robot().createScreenCapture(safeRect)
+        val robot = sharedRobot ?: Robot()
+        return synchronized(robot) {
+            robot.createScreenCapture(safeRect)
+        }
     }
 
     fun readImageFromClipboard(): BufferedImage? {

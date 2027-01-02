@@ -162,7 +162,11 @@ fun HistoryScreen(
                     val (bg, fg) = executionPathColors(item.path)
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        )
                     ) {
                         Column(
                             modifier = Modifier
@@ -180,6 +184,13 @@ fun HistoryScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     BadgePill(item.path.badgeLabel, bg, fg)
+                                    if (!item.questionTypeLabel.isNullOrBlank()) {
+                                        BadgePill(
+                                            item.questionTypeLabel.orEmpty(),
+                                            MaterialTheme.colorScheme.surfaceVariant,
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
                                         text = item.modelLabel,
                                         style = MaterialTheme.typography.labelMedium,

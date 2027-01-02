@@ -46,7 +46,7 @@ compose.desktop {
                 TargetFormat.AppImage
             )
             packageName = "ScreenLensAI"
-            packageVersion = "1.0.0"
+            packageVersion = "1.1.0"
             description = "ScreenLens AI - Tro ly AI noi OCR-First cho PC (Windows/macOS/Linux)"
             vendor = "ScreenLens AI"
 

@@ -48,7 +48,7 @@ import kotlin.math.roundToInt
 fun RegionPickerWindow(
     snapshot: BufferedImage,
     monitorBounds: Rectangle,
-    onRegionSelected: (BufferedImage) -> Unit,
+    onRegionSelected: (BufferedImage, Rectangle) -> Unit,
     onCancel: () -> Unit
 ) {
     val composeBitmap = remember(snapshot) { snapshot.toComposeImageBitmap() }
@@ -112,7 +112,14 @@ fun RegionPickerWindow(
                                     val g = copy.createGraphics()
                                     g.drawImage(cropped, 0, 0, null)
                                     g.dispose()
-                                    onRegionSelected(copy)
+
+                                    val screenRect = Rectangle(
+                                        monitorBounds.x + (min(s.x, e.x) / viewW * monitorBounds.width).roundToInt(),
+                                        monitorBounds.y + (min(s.y, e.y) / viewH * monitorBounds.height).roundToInt(),
+                                        (abs(e.x - s.x) / viewW * monitorBounds.width).roundToInt().coerceAtLeast(1),
+                                        (abs(e.y - s.y) / viewH * monitorBounds.height).roundToInt().coerceAtLeast(1)
+                                    )
+                                    onRegionSelected(copy, screenRect)
                                 } else {
                                     onCancel()
                                 }

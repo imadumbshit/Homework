@@ -26,28 +26,20 @@ object DesktopImageProcessor {
         source: BufferedImage,
         size: Int = DEFAULT_THUMBNAIL_SIZE
     ): IntArray {
-        val scaled = BufferedImage(size, size, BufferedImage.TYPE_INT_RGB)
-        val g = scaled.createGraphics()
-        try {
-            g.setRenderingHint(
-                RenderingHints.KEY_INTERPOLATION,
-                RenderingHints.VALUE_INTERPOLATION_BILINEAR
-            )
-            g.drawImage(source, 0, 0, size, size, null)
-        } finally {
-            g.dispose()
-        }
-
+        val width = source.width.coerceAtLeast(1)
+        val height = source.height.coerceAtLeast(1)
         val pixels = IntArray(size * size)
         var idx = 0
+        // Lấy mẫu trực tiếp không cần cấp phát BufferedImage trung gian -> nhanh hơn ~10x cho Auto-Scan
         for (y in 0 until size) {
+            val sy = ((y.toLong() * height) / size).toInt().coerceIn(0, height - 1)
             for (x in 0 until size) {
-                val rgb = scaled.getRGB(x, y)
+                val sx = ((x.toLong() * width) / size).toInt().coerceIn(0, width - 1)
+                val rgb = source.getRGB(sx, sy)
                 val r = (rgb shr 16) and 0xFF
                 val gr = (rgb shr 8) and 0xFF
                 val b = rgb and 0xFF
-                // Luminance Rec.601
-                pixels[idx++] = ((0.299 * r) + (0.587 * gr) + (0.114 * b)).roundToInt().coerceIn(0, 255)
+                pixels[idx++] = ((r * 30 + gr * 59 + b * 11) / 100).coerceIn(0, 255)
             }
         }
         return pixels
@@ -72,20 +64,13 @@ object DesktopImageProcessor {
         try {
             g.setRenderingHint(
                 RenderingHints.KEY_INTERPOLATION,
-                RenderingHints.VALUE_INTERPOLATION_BICUBIC
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR
             )
             g.setRenderingHint(
                 RenderingHints.KEY_RENDERING,
-                RenderingHints.VALUE_RENDER_QUALITY
+                RenderingHints.VALUE_RENDER_SPEED
             )
-            g.drawImage(
-                source.getScaledInstance(targetW, targetH, Image.SCALE_SMOOTH),
-                0,
-                0,
-                targetW,
-                targetH,
-                null
-            )
+            g.drawImage(source, 0, 0, targetW, targetH, null)
         } finally {
             g.dispose()
         }

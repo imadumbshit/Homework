@@ -8,7 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.screenlens.ai.domain.model.ThemePreference
 
-private val TealPrimary = Color(0xFF0F766E)
+private val TealPrimary = Color(0xFF0D9488)
 private val TealBright = Color(0xFF2DD4BF)
 private val IndigoSecondary = Color(0xFF4F46E5)
 private val IndigoSoft = Color(0xFFA5B4FC)
@@ -27,13 +27,13 @@ private val LightColors = lightColorScheme(
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFFEF3C7),
     onTertiaryContainer = Color(0xFF451A03),
-    background = Color(0xFFF6F8FA),
+    background = Color(0xFFF3F6FA),
     onBackground = Color(0xFF0F172A),
     surface = Color.White,
     onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFEAF0F6),
+    surfaceVariant = Color(0xFFE8EEF5),
     onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1)
+    outline = Color(0xFFD5DFEA)
 )
 
 private val DarkColors = darkColorScheme(
@@ -49,13 +49,13 @@ private val DarkColors = darkColorScheme(
     onTertiary = Color(0xFF451A03),
     tertiaryContainer = Color(0xFF78350F),
     onTertiaryContainer = Color(0xFFFEF3C7),
-    background = Color(0xFF0B1120),
+    background = Color(0xFF070C17),
     onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111827),
+    surface = Color(0xFF0F172A),
     onSurface = Color(0xFFF1F5F9),
     surfaceVariant = Color(0xFF1E293B),
     onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155)
+    outline = Color(0xFF283548)
 )
 
 @Composable

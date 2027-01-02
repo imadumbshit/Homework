@@ -225,10 +225,36 @@ class DesktopSettingsRepository(
             val raw = storageFile.readText(Charsets.UTF_8)
             val loaded = gson.fromJson(raw, DesktopStorageSnapshot::class.java)
                 ?: return DesktopStorageSnapshot(usageDate = dateProvider())
-            // Guard against null fields when Gson deserializes older JSON schemas
+            // Guard against null/zero fields when Gson deserializes older v1 JSON schemas
             val rawSettings = loaded.settings ?: AppSettings()
             val safeModels = rawSettings.models.ifEmpty { DefaultModelPresets.initialRegistry() }
+            @Suppress("USELESS_ELVIS")
+            val safeAutoFillMode = rawSettings.autoFillMode ?: com.screenlens.ai.domain.model.AutoFillMode.MANUAL_CONFIRM
+            @Suppress("USELESS_ELVIS")
+            val safeAnswerMode = rawSettings.answerMode ?: com.screenlens.ai.domain.model.AnswerMode.ANSWER_WITH_EXPLANATION
+            @Suppress("USELESS_ELVIS")
+            val safeOcrLang = rawSettings.ocrLanguage ?: com.screenlens.ai.domain.model.OcrLanguage.LATIN_VI
+            @Suppress("USELESS_ELVIS")
+            val safeTheme = rawSettings.themePreference ?: com.screenlens.ai.domain.model.ThemePreference.SYSTEM
+            val isLegacyV1 = rawSettings.settingsSchemaVersion < AppSettings.CURRENT_SETTINGS_SCHEMA_VERSION
+
             val safeSettings = rawSettings.copy(
+                settingsSchemaVersion = AppSettings.CURRENT_SETTINGS_SCHEMA_VERSION,
+                answerMode = safeAnswerMode,
+                ocrLanguage = safeOcrLang,
+                themePreference = safeTheme,
+                autoFillMode = safeAutoFillMode,
+                fullAutomationDelayMs = if (isLegacyV1 && rawSettings.fullAutomationDelayMs == 0) {
+                    550
+                } else {
+                    rawSettings.fullAutomationDelayMs.coerceIn(250, 2000)
+                },
+                autoFillMinConfidence = if (isLegacyV1 && rawSettings.autoFillMinConfidence <= 0f) {
+                    0.75f
+                } else {
+                    rawSettings.autoFillMinConfidence.coerceIn(0.60f, 0.95f)
+                },
+                fastModeEnabled = if (isLegacyV1) true else rawSettings.fastModeEnabled,
                 models = safeModels,
                 minOcrCharsThreshold = rawSettings.minOcrCharsThreshold.coerceIn(5, 200),
                 minOcrConfidence = rawSettings.minOcrConfidence.coerceIn(0.1f, 0.95f),
